@@ -14,6 +14,16 @@ const path = require("path");
 
 exports.default = async function afterPack(context) {
   if (context.electronPlatformName !== "darwin") return;
+  // A universal build packs an x64 and an arm64 copy into
+  // "<out>-x64-temp" / "<out>-arm64-temp", merges them, then calls this hook
+  // again for the merged app. Signing the per-arch copies rewrites
+  // _CodeSignature/CodeResources differently in each, and @electron/universal
+  // then refuses to merge ("Expected all non-binary files to have identical
+  // SHAs"). Sign only the final app.
+  if (/-(x64|arm64)-temp$/.test(context.appOutDir)) {
+    console.log("afterPack: skipping per-arch copy (signed after the universal merge): " + context.appOutDir);
+    return;
+  }
   const app = path.join(
     context.appOutDir,
     `${context.packager.appInfo.productFilename}.app`
