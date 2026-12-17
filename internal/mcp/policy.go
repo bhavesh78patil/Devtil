@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"sort"
 	"strings"
+
+	"github.com/bhavesh78patil/devtil/internal/agents"
 )
 
 // What an agent is allowed to reach is the developer's call, not the agent's.
@@ -72,6 +74,11 @@ var Groups = []Group{
 		Tools: []string{"api_collections", "api_request", "notepad_list", "notepad_read", "devtil_logs"},
 	},
 	{
+		ID: "agents", Label: "Agents",
+		Desc:  "The agents defined in Devtil's Agents space: load one's instructions and read or write its memory (kept in the knowledge bundle).",
+		Tools: []string{"agent_list", "agent_load", "memory_search", "memory_read", "memory_write", "memory_forget"},
+	},
+	{
 		ID: "knowledge", Label: "Knowledge bundle (OKF)",
 		Desc:  "Read and write the knowledge graph. This is what lets an agent remember across sessions.",
 		Tools: []string{"okf_search", "okf_read", "okf_write", "okf_delete", "okf_graph", "okf_neighbors", "okf_log", "okf_validate"},
@@ -116,6 +123,21 @@ type Policy struct {
 	// production connection is never selected automatically — an agent has
 	// to name it, which means a human decided.
 	Env map[string]string `json:"env"`
+
+	// scope narrows everything above to one agent's share of it, on that
+	// agent's own endpoint. Never persisted: it is derived per request from
+	// the agent's definition, so editing an agent takes effect at once.
+	scope *agentScope
+}
+
+// agentScope is what an agent may use, on top of — never beyond — the global
+// policy.
+type agentScope struct {
+	slug  string
+	tools map[string]bool
+	// conns is nil when the agent inherits every connection the global
+	// policy shares.
+	conns map[string]bool
 }
 
 // Environment labels. The distinction that actually matters is
@@ -129,7 +151,11 @@ const (
 // DefaultConnection returns the connection an agent should use for a tool
 // type when it did not name one, or "" if the developer has not chosen.
 func (p Policy) DefaultConnection(toolType string) string {
-	return strings.TrimSpace(p.Defaults[toolType])
+	def := strings.TrimSpace(p.Defaults[toolType])
+	if def != "" && !p.AllowsConnection(toolType, def) {
+		return "" // the global default is not one this agent may use
+	}
+	return def
 }
 
 // EnvOf returns the environment label for a connection, or "".
@@ -155,6 +181,13 @@ func (p Policy) allConnections() bool { return p.ConnectionsAll == nil || *p.Con
 
 // AllowsTool reports whether a tool may be listed and called.
 func (p Policy) AllowsTool(name string) bool {
+	if p.scope != nil && !p.scope.tools[name] {
+		return false
+	}
+	return p.allowsToolGlobally(name)
+}
+
+func (p Policy) allowsToolGlobally(name string) bool {
 	if explicit, ok := p.Tools[name]; ok {
 		return explicit
 	}
@@ -170,6 +203,9 @@ func (p Policy) AllowsTool(name string) bool {
 
 // AllowsConnection reports whether a saved connection may be resolved by name.
 func (p Policy) AllowsConnection(toolType, name string) bool {
+	if p.scope != nil && p.scope.conns != nil && !p.scope.conns[strings.ToLower(connKey(toolType, name))] {
+		return false
+	}
 	if p.allConnections() {
 		return true
 	}
@@ -180,10 +216,88 @@ func connKey(toolType, name string) string {
 	return toolType + "/" + strings.TrimSpace(name)
 }
 
-// loadPolicy reads settings.mcp out of the UI's state file. Anything missing
+// Tools whose access an agent's Knowledge setting decides, rather than its
+// capability checklist.
+var (
+	knowledgeReadTools  = []string{"okf_search", "okf_read", "okf_graph", "okf_neighbors", "okf_validate"}
+	knowledgeWriteTools = []string{"okf_write", "okf_delete", "okf_log"}
+	memoryTools         = []string{"memory_search", "memory_read", "memory_write", "memory_forget"}
+)
+
+// scopeFor turns an agent's definition into the tool and connection sets its
+// endpoint may use.
+func scopeFor(a *agents.Agent) *agentScope {
+	// agent_load is how the agent learns who it is; devtil_connections only
+	// lists what this scope already allows, so both are always on.
+	sc := &agentScope{slug: a.Slug, tools: map[string]bool{"agent_load": true, "devtil_connections": true}}
+	knowledgeTool := map[string]bool{}
+	for _, t := range append(append([]string{}, knowledgeReadTools...), knowledgeWriteTools...) {
+		knowledgeTool[t] = true
+	}
+	add := func(name string) {
+		// the knowledge bundle and the agents group are governed by the
+		// agent's own Knowledge and Memory settings, not by its checklist
+		if knowledgeTool[name] || groupOfTool[name] == "agents" {
+			return
+		}
+		sc.tools[name] = true
+	}
+	for _, gid := range a.Groups {
+		for _, g := range Groups {
+			if g.ID == gid {
+				for _, t := range g.Tools {
+					add(t)
+				}
+			}
+		}
+	}
+	for _, t := range a.Tools {
+		add(t)
+	}
+	if a.Memory {
+		for _, t := range memoryTools {
+			sc.tools[t] = true
+		}
+	}
+	if a.Knowledge == agents.KnowledgeRead || a.Knowledge == agents.KnowledgeWrite {
+		for _, t := range knowledgeReadTools {
+			sc.tools[t] = true
+		}
+	}
+	if a.Knowledge == agents.KnowledgeWrite {
+		for _, t := range knowledgeWriteTools {
+			sc.tools[t] = true
+		}
+	}
+	if len(a.Connections) > 0 {
+		sc.conns = map[string]bool{}
+		for _, c := range a.Connections {
+			sc.conns[strings.ToLower(strings.TrimSpace(c))] = true
+		}
+	}
+	return sc
+}
+
+// loadPolicy reads the global policy and, on an agent's endpoint, narrows it
+// to that agent. An agent that has been deleted gets nothing at all.
+func (s *Server) loadPolicy() Policy {
+	p := s.loadGlobalPolicy()
+	if s.agent == "" {
+		return p
+	}
+	a, err := s.loadAgent(s.agent)
+	if err != nil {
+		p.scope = &agentScope{slug: s.agent, tools: map[string]bool{}, conns: map[string]bool{}}
+		return p
+	}
+	p.scope = scopeFor(a)
+	return p
+}
+
+// loadGlobalPolicy reads settings.mcp out of the UI's state file. Anything missing
 // or unparseable falls back to the permissive default rather than locking the
 // user out of their own tools.
-func (s *Server) loadPolicy() Policy {
+func (s *Server) loadGlobalPolicy() Policy {
 	if s.store == nil {
 		return DefaultPolicy()
 	}

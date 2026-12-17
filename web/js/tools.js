@@ -6077,8 +6077,12 @@
   // A stable colour per concept type, so the same kind of thing looks the
   // same across renders without anyone maintaining a palette mapping.
   const KG_COLORS = ["#ff4f00", "#2b7fff", "#12a150", "#a855f7", "#e11d48", "#0891b2", "#ca8a04", "#7c3aed"];
+  // Agents and their memories get fixed colours so the Agents space's
+  // concepts are recognisable at a glance in the graph.
+  const KG_FIXED = { Agent: "#73d13d", Memory: "#ff7ab8" };
   function typeColor(type) {
     if (!type) return "#8b8580";
+    if (KG_FIXED[type]) return KG_FIXED[type];
     let h = 0;
     for (let i = 0; i < type.length; i++) h = (h * 31 + type.charCodeAt(i)) >>> 0;
     return KG_COLORS[h % KG_COLORS.length];

@@ -78,6 +78,7 @@
   function newTab(type) {
     const tool = getTool(type);
     if (!tool) return;
+    state.space = "workspaces";
     const ws = activeWorkspace();
     const tab = { id: uid(), type, title: tool.name, data: tool.defaults() };
     ws.tabs.push(tab);
@@ -385,6 +386,7 @@
         el("p", { text: "APIs, Kafka, databases, Kubernetes, SSH and the everyday formatters — organised into workspaces, autosaved as you go, and open to your AI agents over MCP. Nothing leaves this machine." }),
         el("div", { class: "home-cta" }, [
           el("button", { class: "btn primary", onclick: openPicker }, ["+ New tab ", el("span", { class: "kbd", text: "Ctrl K" })]),
+          el("button", { class: "btn", text: "Agents", onclick: () => setSpace("agents") }),
           el("button", { class: "btn", text: "Settings · MCP", onclick: () => openSettings() }),
         ]),
       ]),
@@ -393,6 +395,7 @@
         stat("Tabs here", open, closed ? `${closed} closed · reopen from sidebar` : "Open now"),
         stat("Saved tabs", allTabs, `Across ${state.workspaces.length} workspace(s)`),
         stat("Tools", tools.length, `${CATEGORIES.length} categories`),
+        stat("Agents", DevtilAgents.count(), "Over MCP · open the Agents space"),
       ]),
       el("section", { class: "home-section" }, [
         el("div", { class: "home-section-head" }, [
@@ -426,7 +429,47 @@
     return box;
   }
 
+  // ---- spaces ----
+  // The sidebar holds two spaces: workspaces of tool tabs, and agents. Which
+  // one is showing is UI state, saved with everything else.
+
+  const inAgents = () => state.space === "agents";
+
+  function setSpace(name) {
+    if (state.space === name || (!state.space && name === "workspaces")) return;
+    state.space = name;
+    save();
+    if (name === "agents") DevtilAgents.enter();
+    renderAll();
+  }
+
+  function renderSpace() {
+    const agentsOn = inAgents();
+    document.getElementById("app").classList.toggle("space-agents", agentsOn);
+    document.getElementById("space-workspaces").classList.toggle("active", !agentsOn);
+    document.getElementById("space-agents").classList.toggle("active", agentsOn);
+    document.getElementById("space-workspaces").setAttribute("aria-selected", String(!agentsOn));
+    document.getElementById("space-agents").setAttribute("aria-selected", String(agentsOn));
+    const n = DevtilAgents.count();
+    document.getElementById("agent-count").textContent = n ? String(n) : "";
+    const crumb = document.getElementById("space-crumb");
+    crumb.replaceChildren();
+    if (agentsOn) crumb.append(el("span", { class: "eyebrow quiet", text: "Agents · served over MCP" }));
+  }
+
+  for (const btn of document.querySelectorAll(".space-switch button")) {
+    btn.addEventListener("click", () => setSpace(btn.dataset.space));
+  }
+
   function renderAll() {
+    renderSpace();
+    if (inAgents()) {
+      DevtilAgents.renderSidebar(document.getElementById("agent-list"));
+      const rootBox = document.getElementById("tool-root");
+      rootBox.replaceChildren();
+      DevtilAgents.renderMain(rootBox);
+      return;
+    }
     renderSidebar();
     renderTabs();
     renderTool();
@@ -715,8 +758,10 @@ still a delete.`;
     body.append(el("div", { class: "set-loading", text: "Loading…" }));
 
     let info = { groups: [], connections: [], bundle: "" };
+    let server = null;
     try {
       info = await api("GET", "/api/mcp/info");
+      server = await api("GET", "/api/server/settings").catch(() => null);
     } catch (e) {
       body.replaceChildren(el("div", { class: "set-error", text: "Could not load MCP settings: " + e.message }));
       return;
@@ -745,9 +790,40 @@ still a delete.`;
           codeBlock(endpoint),
           el("span", { class: "pane-label", text: "Add this to your agent's MCP config" }),
           codeBlock(configJson),
-          el("p", { class: "set-note", text: "For a host that only speaks stdio, run: devtil mcp" }),
+          el("p", { class: "set-note", text: "For a host that only speaks stdio, run: devtil mcp. Each agent in the Agents space also has its own endpoint at /mcp/agents/<id>." }),
         ]),
       ]));
+
+      // ---- port -------------------------------------------------------
+      // Coding tools save the endpoint URL, so the port must not wander.
+      if (server) {
+        const portIn = el("input", { type: "number", min: "1024", max: "65535", value: String(server.port), class: "set-port" });
+        const portStatus = el("span", { class: "set-note" });
+        const describe = () => {
+          if (server.listening && server.listening !== server.port) {
+            portStatus.textContent = `Running on ${server.listening} now — ${server.port} takes effect when Devtil restarts.`;
+            portStatus.className = "set-note warn";
+          } else {
+            portStatus.textContent = `Fixed across restarts. If ${server.port} is ever taken Devtil uses the next free port after it and says so in App Logs.`;
+            portStatus.className = "set-note";
+          }
+        };
+        describe();
+        portIn.addEventListener("change", async () => {
+          try {
+            server = await api("PUT", "/api/server/settings", { port: Number(portIn.value) });
+            describe();
+          } catch (e) {
+            portStatus.textContent = e.message;
+            portStatus.className = "set-note warn";
+          }
+        });
+        sections.push(el("section", { class: "set-section" }, [
+          el("h3", { text: "Port" }),
+          settingsRow("Listen on 127.0.0.1 port", "Only this machine can connect.", portIn),
+          portStatus,
+        ]));
+      }
 
       // ---- tools ------------------------------------------------------
       const groupNodes = info.groups.map((g) => {
@@ -933,7 +1009,13 @@ still a delete.`;
     }
     applyTheme(state.theme || "dark");
     applyNav();
+    DevtilAgents.init({ getState: () => state, save, rerender: renderAll, openSettings: () => openSettings() });
+    DevtilAgents.bindSidebar(document.getElementById("agent-search"), document.getElementById("add-agent"));
     renderAll();
+    // the agent count in the switcher is worth having from the start; the
+    // space itself loads fully when it is entered
+    if (inAgents()) DevtilAgents.enter();
+    else DevtilAgents.refresh().then(renderSpace);
     connectDesktopShell();
   }
 

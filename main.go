@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"runtime"
 
+	"github.com/bhavesh78patil/devtil/internal/agents"
 	"github.com/bhavesh78patil/devtil/internal/logging"
 	"github.com/bhavesh78patil/devtil/internal/mcp"
 	"github.com/bhavesh78patil/devtil/internal/server"
@@ -44,7 +45,7 @@ func main() {
 		}
 	}
 
-	port := flag.Int("port", 8347, "port to listen on (0 picks a free port)")
+	port := flag.Int("port", server.DefaultPort, "port to listen on (0 picks a free port; default: the saved port)")
 	dataDir := flag.String("data", "", "data directory (default: <user config dir>/devtil)")
 	noBrowser := flag.Bool("no-browser", false, "do not open the browser on startup")
 	flag.Usage = usage
@@ -67,18 +68,52 @@ func main() {
 		log.Fatalf("devtil: %v", err)
 	}
 
-	// localhost only — never expose state or the request proxy to the network
-	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", *port))
+	explicit := false
+	flag.Visit(func(f *flag.Flag) { explicit = explicit || f.Name == "port" })
+	ln, err := listen(dir, *port, explicit)
 	if err != nil {
 		log.Fatalf("devtil: %v", err)
 	}
+	bound := ln.Addr().(*net.TCPAddr).Port
 	url := fmt.Sprintf("http://%s", ln.Addr().String())
 
 	log.Printf("devtil running at %s (state: %s, log: %s)", url, st.Path(), logging.Path())
 	if !*noBrowser {
 		openBrowser(url)
 	}
-	log.Fatal(http.Serve(ln, server.New(st, web, filepath.Join(dir, "knowledge")).Handler()))
+	srv := server.New(st, web, filepath.Join(dir, "knowledge"))
+	srv.SetListening(dir, bound)
+	log.Fatal(http.Serve(ln, srv.Handler()))
+}
+
+// listen binds the workbench to localhost only — never expose state or the
+// request proxy to the network.
+//
+// An explicit -port is honoured exactly. Otherwise devtil uses the port saved
+// in <data>/server.json (8347 by default), so the MCP URL that coding tools
+// keep in their config stays the same from one launch to the next. If that
+// port is taken it tries the next few, in order, so a second launch still
+// lands somewhere predictable, and only then lets the OS pick.
+func listen(dir string, port int, explicit bool) (net.Listener, error) {
+	if explicit {
+		return net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+	}
+	want := server.LoadConfig(dir).Port
+	var first error
+	for p := want; p <= want+20 && p < 65536; p++ {
+		ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", p))
+		if err == nil {
+			if p != want {
+				log.Printf("devtil: port %d is in use (%v); using %d instead — MCP clients configured for %d will not reach this instance", want, first, p, want)
+			}
+			return ln, nil
+		}
+		if first == nil {
+			first = err
+		}
+	}
+	log.Printf("devtil: ports %d-%d are all in use; picking a free one", want, want+20)
+	return net.Listen("tcp", "127.0.0.1:0")
 }
 
 func usage() {
@@ -89,7 +124,8 @@ Usage:
   devtil mcp [flags]    expose the tools to an AI agent over MCP on stdio
 
 Flags for the workbench:
-  -port int      port to listen on, 0 picks a free one (default 8347)
+  -port int      port to listen on, 0 picks a free one (default: the port
+                 saved in Settings, 8347 unless changed)
   -data string   data directory (default: <user config dir>/devtil)
   -no-browser    do not open a browser on startup
 
@@ -97,9 +133,15 @@ Flags for MCP:
   -data string   data directory, used to resolve saved connections by name
   -okf string    Open Knowledge Format bundle directory
                  (default: <data dir>/knowledge)
+  -agent id      serve one agent from the Agents space: its instructions,
+                 its tools and its memory, instead of the whole toolbox
 
 Point an agent at it with a stdio MCP server entry:
   {"command": "devtil", "args": ["mcp"]}
+  {"command": "devtil", "args": ["mcp", "--agent", "reviewer"]}
+
+While the workbench runs the same tools are at http://127.0.0.1:8347/mcp,
+and each agent at http://127.0.0.1:8347/mcp/agents/<id>.
 `)
 }
 
@@ -110,6 +152,7 @@ func runMCP(argv []string) {
 	fs := flag.NewFlagSet("devtil mcp", flag.ExitOnError)
 	dataDir := fs.String("data", "", "data directory (default: <user config dir>/devtil)")
 	okfDir := fs.String("okf", "", "Open Knowledge Format bundle directory (default: <data dir>/knowledge)")
+	agent := fs.String("agent", "", "serve a single agent from the Agents space")
 	fs.Usage = usage
 	_ = fs.Parse(argv)
 
@@ -130,8 +173,13 @@ func runMCP(argv []string) {
 		bundle = filepath.Join(dir, "knowledge")
 	}
 
-	logging.Logf("mcp: serving on stdio (state: %s, knowledge: %s)", st.Path(), bundle)
-	srv := mcp.NewServer(os.Stdin, os.Stdout, mcp.Options{Store: st, OKFDir: bundle})
+	if *agent != "" && !agents.ValidSlug(*agent) {
+		fmt.Fprintf(os.Stderr, "devtil mcp: %q is not a valid agent id\n", *agent)
+		os.Exit(2)
+	}
+
+	logging.Logf("mcp: serving on stdio (state: %s, knowledge: %s, agent: %q)", st.Path(), bundle, *agent)
+	srv := mcp.NewServer(os.Stdin, os.Stdout, mcp.Options{Store: st, OKFDir: bundle, Agent: *agent})
 	if err := srv.Serve(); err != nil {
 		fmt.Fprintf(os.Stderr, "devtil mcp: %v\n", err)
 		os.Exit(1)

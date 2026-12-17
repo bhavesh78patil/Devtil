@@ -25,14 +25,30 @@
         <span class="brand-tag">Developer workbench</span>
       </div>
     </div>
-    <div class="sidebar-head">
-      <span>Workspaces</span>
-      <button id="add-workspace" class="icon-btn" title="New workspace">+</button>
+    <div class="space-switch" role="tablist" aria-label="Space">
+      <button id="space-workspaces" role="tab" data-space="workspaces">Workspaces</button>
+      <button id="space-agents" role="tab" data-space="agents">Agents <span id="agent-count" class="space-count"></span></button>
     </div>
-    <div class="sidebar-search">
-      <input id="tab-search" type="search" placeholder="Search tabs…" autocomplete="off">
+    <div id="ws-pane" class="space-pane">
+      <div class="sidebar-head">
+        <span>Workspaces</span>
+        <button id="add-workspace" class="icon-btn" title="New workspace">+</button>
+      </div>
+      <div class="sidebar-search">
+        <input id="tab-search" type="search" placeholder="Search tabs…" autocomplete="off">
+      </div>
+      <ul id="workspace-list"></ul>
     </div>
-    <ul id="workspace-list"></ul>
+    <div id="agents-pane" class="space-pane">
+      <div class="sidebar-head">
+        <span>Agents</span>
+        <button id="add-agent" class="icon-btn" title="New agent">+</button>
+      </div>
+      <div class="sidebar-search">
+        <input id="agent-search" type="search" placeholder="Search agents…" autocomplete="off">
+      </div>
+      <ul id="agent-list"></ul>
+    </div>
     <div class="sidebar-foot">
       <label class="theme-row">Theme
         <select id="theme-select">
@@ -49,6 +65,7 @@
       <button id="nav-toggle" class="icon-btn" title="Show/hide the workspace sidebar">☰</button>
       <div id="tabs"></div>
       <button id="add-tab" class="icon-btn" title="New tab (pick a tool)">+</button>
+      <div id="space-crumb"></div>
     </div>
     <div id="tool-root"></div>
   </main>
@@ -72,6 +89,7 @@
 
 <script src="js/core.js"></script>
 <script src="js/tools.js"></script>
+<script src="js/agents.js"></script>
 <script src="js/app.js"></script>
 </body>
 </html>

@@ -78,6 +78,10 @@ type Options struct {
 	// write. Optional — without it those tools report that no bundle is
 	// configured rather than disappearing from the list.
 	OKFDir string
+	// Agent scopes the server to one agent defined in the Agents space: its
+	// instructions become the server's instructions, and its tools are the
+	// agent's share of the toolbox. Empty serves the whole toolbox.
+	Agent string
 }
 
 // Server speaks MCP over a reader/writer pair.
@@ -87,6 +91,7 @@ type Server struct {
 
 	store    *store.Store
 	okfDir   string
+	agent    string
 	sessions *sessions // Streamable HTTP transport only
 
 	mu    sync.Mutex // serialises writes; one JSON message per line
@@ -97,7 +102,7 @@ type Server struct {
 // NewServer builds a server with the full Devtil tool set registered, reading
 // and writing MCP over the given stream pair (the stdio transport).
 func NewServer(in io.Reader, out io.Writer, opt Options) *Server {
-	s := &Server{in: in, out: out, store: opt.Store, okfDir: opt.OKFDir,
+	s := &Server{in: in, out: out, store: opt.Store, okfDir: opt.OKFDir, agent: opt.Agent,
 		tools: map[string]*Tool{}, sessions: newSessions()}
 	s.registerAll()
 	return s
@@ -177,7 +182,25 @@ func (s *Server) dispatch(req request, policy Policy) (any, *rpcError) {
 		return map[string]any{"resourceTemplates": []any{}}, nil
 
 	case "prompts/list":
-		return map[string]any{"prompts": []any{}}, nil
+		if !policy.AllowsTool("agent_load") {
+			return map[string]any{"prompts": []any{}}, nil
+		}
+		return map[string]any{"prompts": s.promptList()}, nil
+
+	case "prompts/get":
+		var p struct {
+			Name      string            `json:"name"`
+			Arguments map[string]string `json:"arguments"`
+		}
+		if len(req.Params) > 0 {
+			if err := json.Unmarshal(req.Params, &p); err != nil {
+				return nil, &rpcError{Code: codeInvalidParams, Message: "bad params: " + err.Error()}
+			}
+		}
+		if !policy.AllowsTool("agent_load") {
+			return nil, &rpcError{Code: codeInvalidParams, Message: "agents are turned off in Devtil's MCP settings"}
+		}
+		return s.promptGet(p.Name, p.Arguments)
 
 	default:
 		return nil, &rpcError{Code: codeMethodNotFound, Message: "unknown method " + req.Method}
@@ -197,15 +220,48 @@ func (s *Server) initialize(params json.RawMessage) any {
 	return map[string]any{
 		"protocolVersion": version,
 		"capabilities": map[string]any{
-			"tools": map[string]any{"listChanged": false},
+			"tools":   map[string]any{"listChanged": false},
+			"prompts": map[string]any{"listChanged": false},
 		},
 		"serverInfo": map[string]any{
-			"name":    ServerName,
+			"name":    s.serverName(),
 			"version": ServerVersion,
 		},
-		"instructions": instructions,
+		"instructions": s.instructionsText(),
 	}
 }
+
+func (s *Server) serverName() string {
+	if s.agent != "" {
+		return ServerName + "-" + s.agent
+	}
+	return ServerName
+}
+
+// instructionsText is the general Devtil guidance, or on an agent's endpoint
+// the agent's own brief followed by it, so whichever coding tool connects
+// starts out as that agent with its memory in view.
+func (s *Server) instructionsText() string {
+	if s.agent == "" {
+		return instructions + agentsInstructions
+	}
+	b, err := s.bundle()
+	if err != nil {
+		return instructions
+	}
+	a, err := s.loadAgent(s.agent)
+	if err != nil {
+		return "This Devtil agent no longer exists. Tell the developer."
+	}
+	return agentsBrief(b, a) + "\n\n---\n\n" + instructions
+}
+
+const agentsInstructions = `
+
+Agents: the developer may have defined agents in Devtil, each with its own
+instructions, toolset and memory (agent_list). When asked to work as one,
+call agent_load and follow what it returns; keep its memory with memory_search
+and memory_write using that agent's id.`
 
 const instructions = `Devtil exposes a developer's local toolbox: JSON/JSONPath/XML utilities,
 encoders, an HTTP client, Kafka, relational and Cassandra databases,
