@@ -88,6 +88,21 @@ func ValidSlug(s string) bool { return len(s) <= 60 && slugOK.MatchString(s) }
 
 func definitionPath(slug string) string { return path.Join(Root, slug, "agent.md") }
 
+// Protected reports whether a bundle path lies in the agents folder. The
+// generic knowledge tools must not write there: an agent's definition decides
+// what that agent may do, so editing it is reserved for the Agents space and
+// the dedicated agent_save / agent_delete tools, and memories go through
+// memory_write, which keeps them scoped to their agent. The comparison
+// ignores case because the default macOS filesystem does.
+func Protected(p string) bool {
+	n, err := okf.Normalize(p)
+	if err != nil {
+		return false
+	}
+	n = strings.ToLower(n)
+	return n == Root || strings.HasPrefix(n, Root+"/")
+}
+
 // MemoryDir is the folder an agent's memories are written to.
 func MemoryDir(slug string) string { return path.Join(Root, slug, "memory") }
 

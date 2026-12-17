@@ -424,7 +424,7 @@ window.DevtilAgents = (() => {
 
   function capabilities() {
     const a = draft;
-    const groups = (info && info.groups ? info.groups : []).filter((g) => g.id !== "agents" && g.id !== "knowledge");
+    const groups = (info && info.groups ? info.groups : []).filter((g) => g.id !== "agents" && g.id !== "agent_admin" && g.id !== "knowledge");
     const toolSet = new Set(a.tools || []);
     const groupSet = new Set(a.groups || []);
 

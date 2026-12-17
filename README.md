@@ -248,6 +248,15 @@ and gets `agent_load`, `memory_search`, `memory_read`, `memory_write` and
 MCP **prompt**, so it shows up in Claude Code's `/` menu and the prompt pickers
 of other clients, and `agent_list` / `agent_load` take an `agent` argument.
 
+**Creating agents from a coding tool.** Tick *Agent management* in
+Settings → MCP (it ships off) and the main `/mcp` endpoint gains
+`agent_save` — create an agent, or change only the fields you pass — and
+`agent_delete`. They refuse unknown or ungrantable tools and groups, and they
+are never available on an agent's own endpoint, so an agent cannot widen its
+own toolset or spawn others. The generic `okf_write` / `okf_delete` tools
+refuse anything under `/agents/` for the same reason; memories go through
+`memory_write`.
+
 **Agents and memories are OKF.** An agent is the concept
 `/agents/<id>/agent.md` (`type: Agent`, instructions in the body, settings in
 frontmatter) and each memory is `/agents/<id>/memory/<title>.md` linking back

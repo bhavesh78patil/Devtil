@@ -126,3 +126,121 @@ func TestAgentConnectionScope(t *testing.T) {
 		t.Errorf("a connection outside the agent's list must be refused: %s", text)
 	}
 }
+
+// Agent management ships off: the tools are neither listed nor callable
+// until the developer ticks the group.
+func TestAgentAdminIsOffByDefault(t *testing.T) {
+	dir := agentBundle(t, reviewer())
+	c := newClient(t, Options{Store: stateWith(t, map[string]any{}, nil), OKFDir: dir})
+	tools := listedTools(t, c)
+	if tools["agent_save"] || tools["agent_delete"] {
+		t.Fatal("agent management must be off until enabled")
+	}
+	if !tools["agent_load"] {
+		t.Error("the rest of the agents group should still be on")
+	}
+	if text, isErr := c.call("agent_save", map[string]any{"name": "Sneaky"}); !isErr {
+		t.Errorf("a disabled tool must be refused on call: %s", text)
+	}
+}
+
+func TestAgentSaveAndDeleteOverMCP(t *testing.T) {
+	dir := agentBundle(t, reviewer())
+	st := stateWith(t, map[string]any{"groups": map[string]any{"agent_admin": true}}, nil)
+	c := newClient(t, Options{Store: st, OKFDir: dir})
+
+	out := c.mustCall("agent_save", map[string]any{
+		"name": "Kafka helper", "instructions": "Find messages.", "groups": []any{"kafka"},
+		"tools": []any{"http_request"}, "knowledge": "none",
+	})
+	if !strings.Contains(out, `"kafka-helper"`) || !strings.Contains(out, "/mcp/agents/kafka-helper") {
+		t.Fatalf("create should report the new id and endpoint: %s", out)
+	}
+
+	// Only the fields passed change on update.
+	c.mustCall("agent_save", map[string]any{"agent": "kafka-helper", "description": "Kafka triage"})
+	b, _ := okf.Open(dir)
+	got, err := agents.Get(b, "kafka-helper")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Description != "Kafka triage" || got.Instructions != "Find messages." || got.Knowledge != "none" || len(got.Groups) != 1 {
+		t.Errorf("partial update clobbered fields: %+v", got)
+	}
+
+	// The new agent is live on its own endpoint straight away.
+	scoped := newClient(t, Options{Store: st, OKFDir: dir, Agent: "kafka-helper"})
+	if tl := listedTools(t, scoped); !tl["kafka_consume"] || !tl["http_request"] || tl["okf_search"] {
+		t.Errorf("created agent has the wrong toolset: %v", tl)
+	}
+
+	for name, args := range map[string]map[string]any{
+		"unknown group":       {"name": "x", "groups": []any{"nope"}},
+		"unknown tool":        {"name": "x", "tools": []any{"rm_rf"}},
+		"self-granting admin": {"name": "x", "tools": []any{"agent_save"}},
+		"admin group":         {"name": "x", "groups": []any{"agent_admin"}},
+		"knowledge via tools": {"name": "x", "tools": []any{"okf_write"}},
+		"missing name":        {"description": "x"},
+		"update unknown":      {"agent": "ghost", "name": "x"},
+	} {
+		if text, isErr := c.call("agent_save", args); !isErr {
+			t.Errorf("%s should be refused, got %s", name, text)
+		}
+	}
+
+	c.mustCall("agent_delete", map[string]any{"agent": "kafka-helper"})
+	if _, err := agents.Get(b, "kafka-helper"); err == nil {
+		t.Error("agent should be gone")
+	}
+	if text, isErr := c.call("agent_delete", map[string]any{"agent": "kafka-helper"}); !isErr {
+		t.Errorf("deleting a missing agent should fail: %s", text)
+	}
+}
+
+// Even with agent management switched on, an agent's own endpoint can never
+// create, change or delete agents — including itself.
+func TestAgentCannotManageAgents(t *testing.T) {
+	a := reviewer()
+	a.Knowledge = agents.KnowledgeWrite
+	dir := agentBundle(t, a)
+	st := stateWith(t, map[string]any{"groups": map[string]any{"agent_admin": true}}, nil)
+	c := newClient(t, Options{Store: st, OKFDir: dir, Agent: "reviewer"})
+
+	if tl := listedTools(t, c); tl["agent_save"] || tl["agent_delete"] {
+		t.Error("agent management must not be offered on an agent endpoint")
+	}
+	if text, isErr := c.call("agent_save", map[string]any{"agent": "reviewer", "groups": []any{"ssh"}}); !isErr {
+		t.Errorf("an agent must not be able to widen itself: %s", text)
+	}
+	// Server-side guard, independent of the policy.
+	if err := c.srv.refuseOnAgentEndpoint(); err == nil {
+		t.Error("refuseOnAgentEndpoint should refuse on an agent endpoint")
+	}
+}
+
+// The generic knowledge tools cannot reach into /agents/, which would let an
+// agent with write access rewrite its own definition.
+func TestOKFToolsCannotTouchAgents(t *testing.T) {
+	a := reviewer()
+	a.Knowledge = agents.KnowledgeWrite
+	dir := agentBundle(t, a)
+	c := newClient(t, Options{OKFDir: dir, Agent: "reviewer"})
+	main := newClient(t, Options{OKFDir: dir})
+
+	for _, cl := range []*client{c, main} {
+		for _, p := range []string{"/agents/reviewer/agent.md", "/Agents/evil/agent.md", "agents/x/memory/m.md", "/agents/../agents/x.md"} {
+			if text, isErr := cl.call("okf_write", map[string]any{"path": p, "type": "Agent", "body": "x"}); !isErr {
+				t.Errorf("okf_write %s should be refused: %s", p, text)
+			}
+		}
+		if text, isErr := cl.call("okf_delete", map[string]any{"path": "/agents/reviewer/agent.md"}); !isErr {
+			t.Errorf("okf_delete into /agents should be refused: %s", text)
+		}
+	}
+	// the agent's definition is untouched, and ordinary writes still work
+	b, _ := okf.Open(dir)
+	if got, err := agents.Get(b, "reviewer"); err != nil || len(got.Groups) != 1 {
+		t.Fatalf("definition changed: %+v %v", got, err)
+	}
+	c.mustCall("okf_write", map[string]any{"path": "/runbooks/agents-guide.md", "type": "Runbook", "body": "ok"})
+}

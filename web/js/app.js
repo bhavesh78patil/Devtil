@@ -703,7 +703,13 @@ still a delete.`;
 
   const mcpEnabled = () => mcpSettings().enabled !== false;
   const mcpAllConns = () => mcpSettings().connectionsAll !== false;
-  const groupOn = (id) => mcpSettings().groups[id] !== false;
+  // Most groups ship on; a few (agent management) need an explicit tick.
+  // The server says which, in /api/mcp/info.
+  let defaultOffGroups = new Set();
+  const groupOn = (id) => {
+    const g = mcpSettings().groups;
+    return id in g ? g[id] : !defaultOffGroups.has(id);
+  };
   const toolOn = (groupId, name) => {
     const m = mcpSettings();
     return name in m.tools ? m.tools[name] : groupOn(groupId);
@@ -761,6 +767,7 @@ still a delete.`;
     let server = null;
     try {
       info = await api("GET", "/api/mcp/info");
+      defaultOffGroups = new Set((info.groups || []).filter((g) => g.defaultOff).map((g) => g.id));
       server = await api("GET", "/api/server/settings").catch(() => null);
     } catch (e) {
       body.replaceChildren(el("div", { class: "set-error", text: "Could not load MCP settings: " + e.message }));

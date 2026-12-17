@@ -1,9 +1,11 @@
 package mcp
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
+	"github.com/bhavesh78patil/devtil/internal/agents"
 	"github.com/bhavesh78patil/devtil/internal/okf"
 )
 
@@ -13,6 +15,11 @@ import (
 // bundle is plain markdown the developer can read, diff and commit.
 
 const okfActor = "devtil/mcp" // the spec's actor convention: <producer>/<version>
+
+// errProtected is returned when okf_write or okf_delete aims at an agent's
+// folder; the message says which tool to use instead.
+var errProtected = errors.New("the /agents/ folder holds agent definitions and memories and cannot be changed with okf_write or okf_delete — " +
+	"use memory_write / memory_forget for an agent's memory, or agent_save / agent_delete (when the developer has enabled them) for the agent itself")
 
 func (s *Server) bundle() (*okf.Bundle, error) {
 	if strings.TrimSpace(s.okfDir) == "" {
@@ -118,6 +125,9 @@ func (s *Server) registerOKF() {
 			if err != nil {
 				return nil, err
 			}
+			if agents.Protected(path) {
+				return nil, errProtected
+			}
 			fm := map[string]any{}
 			for k, v := range a.Map("frontmatter") {
 				fm[k] = v
@@ -164,6 +174,9 @@ func (s *Server) registerOKF() {
 			path, err := a.Require("path")
 			if err != nil {
 				return nil, err
+			}
+			if agents.Protected(path) {
+				return nil, errProtected
 			}
 			if err := b.Delete(path); err != nil {
 				return nil, err

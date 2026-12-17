@@ -236,6 +236,8 @@ func (s *Server) registerAgents() {
 			return map[string]any{"forgotten": p}, nil
 		},
 	})
+
+	s.registerAgentAdmin()
 }
 
 // prompts are how most coding tools surface an MCP server's agents to a
@@ -298,4 +300,180 @@ func (s *Server) promptGet(name string, args map[string]string) (any, *rpcError)
 			"content": map[string]any{"type": "text", "text": text},
 		}},
 	}, nil
+}
+
+// Agent management. These tools change what an agent may do, so they live in
+// their own group that ships off, and they refuse to run on an agent's own
+// endpoint even if a policy were to allow them there: an agent must not be
+// able to widen its own toolset or create others.
+
+func (s *Server) refuseOnAgentEndpoint() error {
+	if s.agent != "" {
+		return fmt.Errorf("agents cannot be created or changed from an agent's own endpoint — use the main /mcp endpoint or Devtil's Agents space")
+	}
+	return nil
+}
+
+// checkCapabilities rejects groups and tools that do not exist or that an
+// agent cannot be given, so a typo fails loudly instead of silently granting
+// nothing.
+func checkCapabilities(groups, tools []string) error {
+	for _, g := range groups {
+		if g == "agents" || g == "agent_admin" || g == "knowledge" {
+			return fmt.Errorf("group %q cannot be granted directly — use the memory and knowledge settings instead (agent management is never grantable)", g)
+		}
+		known := false
+		for _, gg := range Groups {
+			known = known || gg.ID == g
+		}
+		if !known {
+			return fmt.Errorf("unknown tool group %q", g)
+		}
+	}
+	for _, t := range tools {
+		grp, ok := groupOfTool[t]
+		if !ok {
+			return fmt.Errorf("unknown tool %q", t)
+		}
+		if grp == "agents" || grp == "agent_admin" || grp == "knowledge" {
+			return fmt.Errorf("tool %q cannot be granted directly — memory and knowledge access come from the memory and knowledge settings", t)
+		}
+	}
+	return nil
+}
+
+func (s *Server) registerAgentAdmin() {
+	groupIDs := []string{}
+	for _, g := range Groups {
+		if g.ID != "agents" && g.ID != "agent_admin" && g.ID != "knowledge" {
+			groupIDs = append(groupIDs, g.ID)
+		}
+	}
+
+	s.register(&Tool{
+		Name:  "agent_save",
+		Title: "Create or update an agent",
+		Description: "Create a new agent in Devtil, or change an existing one. Without \"agent\" a new agent is created and its id is derived from the name; " +
+			"with \"agent\" only the fields you pass are changed. An agent can only narrow what Devtil's MCP settings allow, never widen it. " +
+			"Show the developer what you are about to create or change before calling this.",
+		Schema: obj(map[string]any{
+			"agent":        str("Id of an existing agent to update. Leave out to create a new one."),
+			"name":         str("Display name. Required when creating."),
+			"description":  str("One line: what the agent is for and when to pick it."),
+			"instructions": str("How the agent should work, in markdown. Keep project facts out: those belong in its memory."),
+			"groups":       strArray("Tool groups it may use, all tools in each: " + strings.Join(groupIDs, ", ") + "."),
+			"tools":        strArray("Single tools it may use in addition to whole groups, e.g. kafka_consume without kafka_produce."),
+			"connections":  strArray(`Saved connections it may reach, as "<tool>/<name>" (see devtil_connections). Empty means every connection the settings share.`),
+			"memory":       boolean("Whether it has a memory (default true when creating)."),
+			"knowledge":    enum("Access to the shared knowledge bundle (default read).", agents.KnowledgeNone, agents.KnowledgeRead, agents.KnowledgeWrite),
+			"glyph":        str("Two or three characters shown on its tile."),
+			"color":        enum("Tile colour.", "green", "blue", "purple", "teal", "orange", "pink"),
+		}),
+		Run: func(a Args) (any, error) {
+			if err := s.refuseOnAgentEndpoint(); err != nil {
+				return nil, err
+			}
+			b, err := s.bundle()
+			if err != nil {
+				return nil, err
+			}
+			ag := agents.Agent{Memory: true, Knowledge: agents.KnowledgeRead}
+			slug := strings.TrimSpace(a.Str("agent"))
+			created := slug == ""
+			if !created {
+				existing, err := agents.Get(b, slug)
+				if err != nil {
+					return nil, fmt.Errorf("no agent %q — leave \"agent\" out to create one", slug)
+				}
+				ag = *existing
+			} else if strings.TrimSpace(a.Str("name")) == "" {
+				return nil, fmt.Errorf(`"name" is required when creating an agent`)
+			}
+			if a.Has("name") {
+				ag.Name = a.Str("name")
+			}
+			if a.Has("description") {
+				ag.Description = a.Str("description")
+			}
+			if a.Has("instructions") {
+				ag.Instructions = a.Str("instructions")
+			}
+			if a.Has("glyph") {
+				ag.Glyph = strings.ToUpper(a.Str("glyph"))
+			}
+			if a.Has("color") {
+				ag.Color = a.Str("color")
+			}
+			if a.Has("groups") {
+				ag.Groups = a.StrSlice("groups")
+			}
+			if a.Has("tools") {
+				ag.Tools = a.StrSlice("tools")
+			}
+			if a.Has("connections") {
+				ag.Connections = a.StrSlice("connections")
+			}
+			if a.Has("memory") {
+				ag.Memory = a.Bool("memory", true)
+			}
+			if a.Has("knowledge") {
+				k := a.Str("knowledge")
+				if k != agents.KnowledgeNone && k != agents.KnowledgeRead && k != agents.KnowledgeWrite {
+					return nil, fmt.Errorf("knowledge must be none, read or write")
+				}
+				ag.Knowledge = k
+			}
+			if err := checkCapabilities(ag.Groups, ag.Tools); err != nil {
+				return nil, err
+			}
+			saved, err := agents.Save(b, ag, okfActor)
+			if err != nil {
+				return nil, err
+			}
+			verb := "updated"
+			if created {
+				verb = "created"
+			}
+			_ = b.AppendLog(fmt.Sprintf("agent [%s](/agents/%s/agent.md) %s over MCP", saved.Name, saved.Slug, verb), okfActor)
+			return map[string]any{
+				verb: saved.Slug, "name": saved.Name, "endpoint": "/mcp/agents/" + saved.Slug,
+				"groups": saved.Groups, "tools": saved.Tools, "connections": saved.Connections,
+				"memory": saved.Memory, "knowledge": saved.Knowledge,
+			}, nil
+		},
+	})
+
+	s.register(&Tool{
+		Name:  "agent_delete",
+		Title: "Delete an agent",
+		Description: "Delete an agent from Devtil. Its memories are deleted too unless keep_memory is true. " +
+			"Coding tools connected to the agent's endpoint stop working. Confirm with the developer first.",
+		Schema: obj(map[string]any{
+			"agent":       str("Id of the agent to delete."),
+			"keep_memory": boolean("Keep its memories in the bundle (default false)."),
+		}, "agent"),
+		Run: func(a Args) (any, error) {
+			if err := s.refuseOnAgentEndpoint(); err != nil {
+				return nil, err
+			}
+			slug, err := a.Require("agent")
+			if err != nil {
+				return nil, err
+			}
+			b, err := s.bundle()
+			if err != nil {
+				return nil, err
+			}
+			ag, err := agents.Get(b, slug)
+			if err != nil {
+				return nil, fmt.Errorf("no agent %q", slug)
+			}
+			keep := a.Bool("keep_memory", false)
+			if err := agents.Delete(b, slug, keep); err != nil {
+				return nil, err
+			}
+			_ = b.AppendLog(fmt.Sprintf("agent %s (%s) deleted over MCP", ag.Name, slug), okfActor)
+			return map[string]any{"deleted": slug, "memoryKept": keep}, nil
+		},
+	})
 }

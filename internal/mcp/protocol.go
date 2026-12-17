@@ -261,7 +261,10 @@ const agentsInstructions = `
 Agents: the developer may have defined agents in Devtil, each with its own
 instructions, toolset and memory (agent_list). When asked to work as one,
 call agent_load and follow what it returns; keep its memory with memory_search
-and memory_write using that agent's id.`
+and memory_write using that agent's id. If agent_save is available you may
+create or change agents when the developer asks for it; show them the
+definition first. The /agents/ folder of the knowledge bundle is managed by
+these tools and cannot be edited with okf_write.`
 
 const instructions = `Devtil exposes a developer's local toolbox: JSON/JSONPath/XML utilities,
 encoders, an HTTP client, Kafka, relational and Cassandra databases,

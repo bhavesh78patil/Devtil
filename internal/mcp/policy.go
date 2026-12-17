@@ -20,6 +20,9 @@ type Group struct {
 	Label string
 	Desc  string
 	Tools []string
+	// DefaultOff groups stay off until the developer ticks them, instead of
+	// shipping on like the rest.
+	DefaultOff bool
 }
 
 // Groups is the display order in Settings, coarsest capability first.
@@ -77,6 +80,13 @@ var Groups = []Group{
 		ID: "agents", Label: "Agents",
 		Desc:  "The agents defined in Devtil's Agents space: load one's instructions and read or write its memory (kept in the knowledge bundle).",
 		Tools: []string{"agent_list", "agent_load", "memory_search", "memory_read", "memory_write", "memory_forget"},
+	},
+	{
+		ID: "agent_admin", Label: "Agent management",
+		Desc: "Create, change and delete the agents themselves — their instructions, tools and connections. Off unless you turn it on, " +
+			"and never available on an agent's own endpoint, so an agent cannot rewrite itself or spawn others.",
+		Tools:      []string{"agent_save", "agent_delete"},
+		DefaultOff: true,
 	},
 	{
 		ID: "knowledge", Label: "Knowledge bundle (OKF)",
@@ -169,7 +179,8 @@ func (p Policy) IsProduction(toolType, name string) bool {
 	return strings.EqualFold(p.EnvOf(toolType, name), EnvProduction)
 }
 
-// DefaultPolicy is what an unconfigured devtil uses: everything available.
+// DefaultPolicy is what an unconfigured devtil uses: everything available
+// except the groups that need an opt-in (agent management).
 func DefaultPolicy() Policy {
 	on := true
 	return Policy{Enabled: &on, ConnectionsAll: &on}
@@ -198,8 +209,19 @@ func (p Policy) allowsToolGlobally(name string) bool {
 	if enabled, ok := p.Groups[group]; ok {
 		return enabled
 	}
-	return true
+	return !groupDefaultOff[group]
 }
+
+// groupDefaultOff lists the groups that need an explicit opt-in.
+var groupDefaultOff = func() map[string]bool {
+	m := map[string]bool{}
+	for _, g := range Groups {
+		if g.DefaultOff {
+			m[g.ID] = true
+		}
+	}
+	return m
+}()
 
 // AllowsConnection reports whether a saved connection may be resolved by name.
 func (p Policy) AllowsConnection(toolType, name string) bool {
@@ -236,8 +258,9 @@ func scopeFor(a *agents.Agent) *agentScope {
 	}
 	add := func(name string) {
 		// the knowledge bundle and the agents group are governed by the
-		// agent's own Knowledge and Memory settings, not by its checklist
-		if knowledgeTool[name] || groupOfTool[name] == "agents" {
+		// agent's own Knowledge and Memory settings, not by its checklist;
+		// agent management is never available to an agent at all
+		if knowledgeTool[name] || groupOfTool[name] == "agents" || groupOfTool[name] == "agent_admin" {
 			return
 		}
 		sc.tools[name] = true
@@ -334,7 +357,7 @@ func (s *Server) GroupsForUI() []map[string]any {
 			})
 		}
 		out = append(out, map[string]any{
-			"id": g.ID, "label": g.Label, "desc": g.Desc, "tools": tools,
+			"id": g.ID, "label": g.Label, "desc": g.Desc, "tools": tools, "defaultOff": g.DefaultOff,
 		})
 	}
 	return out
