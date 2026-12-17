@@ -39,6 +39,11 @@ type Server struct {
 	// mcp serves the Streamable HTTP transport at /mcp, so an agent can use
 	// the toolbox while devtil is running without launching a second process.
 	mcp *mcp.Server
+	// agentEPs serves each agent at /mcp/agents/<id>.
+	agentEPs agentEndpoints
+	// dataDir and port back the server settings (the sticky port).
+	dataDir string
+	port    int
 }
 
 func New(st *store.Store, web fs.FS, okfDir string) *Server {
@@ -83,6 +88,7 @@ func (s *Server) Handler() http.Handler {
 	if s.mcp != nil {
 		mux.Handle("/mcp", s.mcp.Handler())
 		mux.Handle("/mcp/", s.mcp.Handler())
+		mux.HandleFunc("/mcp/agents/", s.agentMCP)
 		mux.HandleFunc("GET /api/mcp/info", s.mcpInfo)
 	}
 
@@ -93,6 +99,18 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/okf/graph", s.okfGraph)
 	mux.HandleFunc("GET /api/okf/export", s.okfExport)
 	mux.HandleFunc("POST /api/okf/import", s.okfImport)
+
+	mux.HandleFunc("GET /api/agents", s.agentsList)
+	mux.HandleFunc("POST /api/agents", s.agentSave)
+	mux.HandleFunc("GET /api/agents/{slug}", s.agentGet)
+	mux.HandleFunc("PUT /api/agents/{slug}", s.agentSave)
+	mux.HandleFunc("DELETE /api/agents/{slug}", s.agentDelete)
+	mux.HandleFunc("GET /api/agents/{slug}/memory", s.agentMemoryList)
+	mux.HandleFunc("POST /api/agents/{slug}/memory", s.agentMemoryWrite)
+	mux.HandleFunc("DELETE /api/agents/{slug}/memory", s.agentMemoryDelete)
+
+	mux.HandleFunc("GET /api/server/settings", s.getServerSettings)
+	mux.HandleFunc("PUT /api/server/settings", s.putServerSettings)
 
 	mux.HandleFunc("GET /api/logs", s.getLogs)
 	mux.HandleFunc("POST /api/logs/client", s.clientLog)

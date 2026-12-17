@@ -435,6 +435,9 @@ type LogsResponse struct {
 	Total     int      `json:"total"`
 	Truncated bool     `json:"truncated"`
 	Errors    []string `json:"errors,omitempty"`
+	// Redacted counts credentials masked before the lines were returned to
+	// an agent.
+	Redacted int `json:"redacted,omitempty"`
 }
 
 const maxLogLines = 20000

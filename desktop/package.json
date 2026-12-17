@@ -11,11 +11,11 @@
     "icons": "node ../scripts/render-icon.js"
   },
   "dependencies": {
-    "electron-updater": "^6.3.9"
+    "electron-updater": "^6.8.11"
   },
   "devDependencies": {
-    "electron": "^33.0.0",
-    "electron-builder": "^25.0.0"
+    "electron": "^45.8.1",
+    "electron-builder": "^26.18.0"
   },
   "build": {
     "appId": "dev.devtil.app",
@@ -50,20 +50,21 @@
         {
           "target": "dmg",
           "arch": [
-            "arm64",
-            "x64"
+            "universal"
           ]
         },
         {
           "target": "zip",
           "arch": [
-            "arm64",
-            "x64"
+            "universal"
           ]
         }
       ],
       "icon": "build/icon.png",
-      "darkModeSupport": true
+      "darkModeSupport": true,
+      "artifactName": "${productName}-${version}-universal.${ext}",
+      "minimumSystemVersion": "12.0",
+      "x64ArchFiles": "Contents/Resources/bin/devtil"
     },
     "win": {
       "target": "nsis",

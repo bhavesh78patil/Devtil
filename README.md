@@ -27,6 +27,16 @@ telemetry**, and keeps all your data on your machine. See
 `devtil-linux-amd64`) or the native `.dmg` / `.exe` installer. Verify against
 `SHA256SUMS`.
 
+### "Devtil is not optimized for your Mac" / "won't work with future versions of macOS"
+
+Older releases shipped an Intel-only Mac app, which Apple Silicon Macs run
+through Rosetta — and macOS 26 warns that such apps will stop working. The
+desktop app is now a single **universal** build (native on Apple Silicon and
+Intel) on a current Electron, so the warning goes away. If you saw it,
+download the latest `Devtil-<version>-universal.dmg` and replace the app in
+Applications; your workspaces and knowledge bundle are kept in the data
+directory and are not touched.
+
 ### Opening on macOS (unsigned app)
 
 Devtil isn't notarized by Apple (that needs a paid developer account), so on
@@ -189,6 +199,37 @@ takes effect on the agent's next call — nothing to restart:
   `production`, and mark one per tool as the default an agent gets when it
   doesn't name a system.
 
+### Kubernetes guardrails
+
+Agents get `kube_exec` and `kube_logs`, so Devtil keeps them from reading
+secrets out of a pod or changing what runs in it. This applies to agents over
+MCP only; your own Kube Console is not restricted.
+
+- **Read-only commands (default).** `kube_exec` accepts a pipeline of
+  read-only programs only: `ls cat head tail grep find sort uniq cut tr wc
+  stat file du df ps free uptime date id whoami hostname uname nproc netstat
+  ss getent echo zcat zgrep`. Shells, `env`/`printenv`, `kill`/`pkill`, `rm`,
+  `curl`, `awk`/`sed`/`jq` and anything else are refused, as are the
+  dangerous options of allowed programs (`find -exec/-delete`, `sort -o`,
+  `ps e`, `tail -f`, `date -s`, recursive searches from `/`, and so on).
+- **The command is never interpreted.** Devtil parses it and re-quotes every
+  word before it reaches `sh -c`, so `$VARS`, `$(…)`, backticks, globs,
+  redirection, `;`/`&&` and quote tricks like `e''nv` can't hide anything.
+- **Secret paths are off limits:** `/proc/*/environ`, `cmdline` and memory
+  (only harmless `/proc` entries such as `meminfo` and `<pid>/status` are
+  readable), `/var/run/secrets` and `/run/secrets`, `/etc/shadow`, `/root`,
+  `.ssh`, `.aws`, `.kube`, `.env`, `*.pem`/`*.key` and similar. Devtil also
+  reads the pod's spec and refuses every path where *that pod* mounts a
+  Secret, a projected service-account token or a CSI secret store; if it
+  can't read the spec, it refuses the command. `kube_logs` with
+  `source=file` follows the same path rules.
+- **Credentials are masked** in log and exec output (`password=…`,
+  `Authorization: Bearer …`, JWTs, AWS/GitHub/Slack/OpenAI-style keys,
+  private keys, `scheme://user:pass@`) before the model sees them.
+
+Settings → Guardrails can switch `kube_exec` to *unrestricted* and turn
+masking off. A connection labelled `production` stays read-only regardless.
+
 ### Making agents actually use it
 
 Connecting Devtil gives an agent the **ability** to use the knowledge bundle,
@@ -198,11 +239,61 @@ paste into `CLAUDE.md`, `AGENTS.md`, `.cursor/rules` or your host's equivalent
 down what it learns. The same text is in Settings with a copy button.
 
 ```
-devtil mcp [-data <dir>] [-okf <dir>]     # stdio transport
+devtil mcp [-data <dir>] [-okf <dir>] [-agent <id>]   # stdio transport
   -data   data directory, used to resolve saved connections
           (default: <user config dir>/devtil)
   -okf    knowledge bundle directory (default: <data dir>/knowledge)
+  -agent  serve one agent from the Agents space instead of the whole toolbox
 ```
+
+### A fixed port
+
+Coding tools store the endpoint URL, so Devtil keeps the same port across
+restarts: **8347** unless you change it in Settings → Port (saved in
+`<data dir>/server.json`). If that port is already taken — say a second copy
+is running — Devtil uses the next free one after it and says so in the log,
+rather than a random port. `-port N` on the command line still forces a port.
+
+## Agents
+
+The **Agents** space (switch at the top of the sidebar) is where you define
+reusable specialists — a code reviewer, an on-call investigator, a Kafka
+debugger — and hand them to any coding tool that speaks MCP:
+
+- **Profile** — name, description, glyph and colour, and the agent's
+  instructions in markdown. Start blank or from a template.
+- **Capabilities** — which tool groups or single tools it may use, which
+  saved connections it may reach, whether it has a memory, and whether it can
+  read or also write the shared knowledge bundle. An agent can only *narrow*
+  what Settings → MCP allows, never widen it.
+- **Memory** — what the agent has learned, searchable, editable and
+  forgettable.
+- **Connect** — copy-paste setup for Claude Code (including a
+  `.claude/agents/<id>.md` subagent), Cursor, VS Code, Windsurf and Codex.
+
+Each agent is served at its own endpoint, `http://127.0.0.1:8347/mcp/agents/<id>`
+(or `devtil mcp --agent <id>` on stdio). A tool connected there sees only that
+agent's tools, receives its instructions and most recent memories on connect,
+and gets `agent_load`, `memory_search`, `memory_read`, `memory_write` and
+`memory_forget`. On the main `/mcp` endpoint every agent is also offered as an
+MCP **prompt**, so it shows up in Claude Code's `/` menu and the prompt pickers
+of other clients, and `agent_list` / `agent_load` take an `agent` argument.
+
+**Creating agents from a coding tool.** Tick *Agent management* in
+Settings → MCP (it ships off) and the main `/mcp` endpoint gains
+`agent_save` — create an agent, or change only the fields you pass — and
+`agent_delete`. They refuse unknown or ungrantable tools and groups, and they
+are never available on an agent's own endpoint, so an agent cannot widen its
+own toolset or spawn others. The generic `okf_write` / `okf_delete` tools
+refuse anything under `/agents/` for the same reason; memories go through
+`memory_write`.
+
+**Agents and memories are OKF.** An agent is the concept
+`/agents/<id>/agent.md` (`type: Agent`, instructions in the body, settings in
+frontmatter) and each memory is `/agents/<id>/memory/<title>.md` linking back
+to it. They appear in the Knowledge Graph, validate like any other concept and
+travel with a bundle export — so a team can share agents along with what they
+know. Writing a memory with the same title updates it instead of duplicating.
 
 ## Knowledge bundles (OKF)
 
@@ -334,7 +425,8 @@ make build          # or: go build -o bin/devtil .
 ./bin/devtil        # starts on http://127.0.0.1:8347 and opens your browser
 ```
 
-Flags: `-port 9000` (0 picks a free port), `-data /path/to/dir`, `-no-browser`.
+Flags: `-port 9000` (0 picks a free port; default is the saved port, 8347),
+`-data /path/to/dir`, `-no-browser`.
 
 ## Native desktop app (Mac/Windows)
 
@@ -347,7 +439,9 @@ npm run dist                # package a .dmg / .exe installer (electron-builder)
 ```
 
 The Electron shell spawns the Go binary, waits for it to become healthy, and
-opens the UI in an app window; quitting the app stops the backend.
+opens the UI in an app window; quitting the app stops the backend. It uses the
+same fixed port as browser mode, so MCP clients keep working across restarts.
+On macOS `npm run dist` produces one universal (Apple Silicon + Intel) app.
 
 ### Auto-update
 

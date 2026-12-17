@@ -78,6 +78,7 @@
   function newTab(type) {
     const tool = getTool(type);
     if (!tool) return;
+    state.space = "workspaces";
     const ws = activeWorkspace();
     const tab = { id: uid(), type, title: tool.name, data: tool.defaults() };
     ws.tabs.push(tab);
@@ -385,6 +386,7 @@
         el("p", { text: "APIs, Kafka, databases, Kubernetes, SSH and the everyday formatters — organised into workspaces, autosaved as you go, and open to your AI agents over MCP. Nothing leaves this machine." }),
         el("div", { class: "home-cta" }, [
           el("button", { class: "btn primary", onclick: openPicker }, ["+ New tab ", el("span", { class: "kbd", text: "Ctrl K" })]),
+          el("button", { class: "btn", text: "Agents", onclick: () => setSpace("agents") }),
           el("button", { class: "btn", text: "Settings · MCP", onclick: () => openSettings() }),
         ]),
       ]),
@@ -393,6 +395,7 @@
         stat("Tabs here", open, closed ? `${closed} closed · reopen from sidebar` : "Open now"),
         stat("Saved tabs", allTabs, `Across ${state.workspaces.length} workspace(s)`),
         stat("Tools", tools.length, `${CATEGORIES.length} categories`),
+        stat("Agents", DevtilAgents.count(), "Over MCP · open the Agents space"),
       ]),
       el("section", { class: "home-section" }, [
         el("div", { class: "home-section-head" }, [
@@ -426,7 +429,47 @@
     return box;
   }
 
+  // ---- spaces ----
+  // The sidebar holds two spaces: workspaces of tool tabs, and agents. Which
+  // one is showing is UI state, saved with everything else.
+
+  const inAgents = () => state.space === "agents";
+
+  function setSpace(name) {
+    if (state.space === name || (!state.space && name === "workspaces")) return;
+    state.space = name;
+    save();
+    if (name === "agents") DevtilAgents.enter();
+    renderAll();
+  }
+
+  function renderSpace() {
+    const agentsOn = inAgents();
+    document.getElementById("app").classList.toggle("space-agents", agentsOn);
+    document.getElementById("space-workspaces").classList.toggle("active", !agentsOn);
+    document.getElementById("space-agents").classList.toggle("active", agentsOn);
+    document.getElementById("space-workspaces").setAttribute("aria-selected", String(!agentsOn));
+    document.getElementById("space-agents").setAttribute("aria-selected", String(agentsOn));
+    const n = DevtilAgents.count();
+    document.getElementById("agent-count").textContent = n ? String(n) : "";
+    const crumb = document.getElementById("space-crumb");
+    crumb.replaceChildren();
+    if (agentsOn) crumb.append(el("span", { class: "eyebrow quiet", text: "Agents · served over MCP" }));
+  }
+
+  for (const btn of document.querySelectorAll(".space-switch button")) {
+    btn.addEventListener("click", () => setSpace(btn.dataset.space));
+  }
+
   function renderAll() {
+    renderSpace();
+    if (inAgents()) {
+      DevtilAgents.renderSidebar(document.getElementById("agent-list"));
+      const rootBox = document.getElementById("tool-root");
+      rootBox.replaceChildren();
+      DevtilAgents.renderMain(rootBox);
+      return;
+    }
     renderSidebar();
     renderTabs();
     renderTool();
@@ -660,7 +703,13 @@ still a delete.`;
 
   const mcpEnabled = () => mcpSettings().enabled !== false;
   const mcpAllConns = () => mcpSettings().connectionsAll !== false;
-  const groupOn = (id) => mcpSettings().groups[id] !== false;
+  // Most groups ship on; a few (agent management) need an explicit tick.
+  // The server says which, in /api/mcp/info.
+  let defaultOffGroups = new Set();
+  const groupOn = (id) => {
+    const g = mcpSettings().groups;
+    return id in g ? g[id] : !defaultOffGroups.has(id);
+  };
   const toolOn = (groupId, name) => {
     const m = mcpSettings();
     return name in m.tools ? m.tools[name] : groupOn(groupId);
@@ -715,8 +764,11 @@ still a delete.`;
     body.append(el("div", { class: "set-loading", text: "Loading…" }));
 
     let info = { groups: [], connections: [], bundle: "" };
+    let server = null;
     try {
       info = await api("GET", "/api/mcp/info");
+      defaultOffGroups = new Set((info.groups || []).filter((g) => g.defaultOff).map((g) => g.id));
+      server = await api("GET", "/api/server/settings").catch(() => null);
     } catch (e) {
       body.replaceChildren(el("div", { class: "set-error", text: "Could not load MCP settings: " + e.message }));
       return;
@@ -745,9 +797,40 @@ still a delete.`;
           codeBlock(endpoint),
           el("span", { class: "pane-label", text: "Add this to your agent's MCP config" }),
           codeBlock(configJson),
-          el("p", { class: "set-note", text: "For a host that only speaks stdio, run: devtil mcp" }),
+          el("p", { class: "set-note", text: "For a host that only speaks stdio, run: devtil mcp. Each agent in the Agents space also has its own endpoint at /mcp/agents/<id>." }),
         ]),
       ]));
+
+      // ---- port -------------------------------------------------------
+      // Coding tools save the endpoint URL, so the port must not wander.
+      if (server) {
+        const portIn = el("input", { type: "number", min: "1024", max: "65535", value: String(server.port), class: "set-port" });
+        const portStatus = el("span", { class: "set-note" });
+        const describe = () => {
+          if (server.listening && server.listening !== server.port) {
+            portStatus.textContent = `Running on ${server.listening} now — ${server.port} takes effect when Devtil restarts.`;
+            portStatus.className = "set-note warn";
+          } else {
+            portStatus.textContent = `Fixed across restarts. If ${server.port} is ever taken Devtil uses the next free port after it and says so in App Logs.`;
+            portStatus.className = "set-note";
+          }
+        };
+        describe();
+        portIn.addEventListener("change", async () => {
+          try {
+            server = await api("PUT", "/api/server/settings", { port: Number(portIn.value) });
+            describe();
+          } catch (e) {
+            portStatus.textContent = e.message;
+            portStatus.className = "set-note warn";
+          }
+        });
+        sections.push(el("section", { class: "set-section" }, [
+          el("h3", { text: "Port" }),
+          settingsRow("Listen on 127.0.0.1 port", "Only this machine can connect.", portIn),
+          portStatus,
+        ]));
+      }
 
       // ---- tools ------------------------------------------------------
       const groupNodes = info.groups.map((g) => {
@@ -786,6 +869,43 @@ still a delete.`;
         el("h3", { text: "Tools exposed to agents" }),
         el("p", { class: "set-lead", text: "Untick a group to hide it entirely, or expand one to control single tools. Anything hidden is also refused if an agent asks for it from a cached list." }),
         ...groupNodes,
+      ]));
+
+      // ---- guardrails -------------------------------------------------
+      // What an agent may do inside a pod. Read-only is the default and is
+      // always enforced for connections labelled production.
+      const execSel = el("select", { class: "set-env" }, [
+        el("option", { value: "readonly", text: "Read-only commands" }),
+        el("option", { value: "unrestricted", text: "Unrestricted" }),
+      ]);
+      execSel.value = m.kubeExec === "unrestricted" ? "unrestricted" : "readonly";
+      execSel.addEventListener("change", () => {
+        if (execSel.value === "unrestricted") m.kubeExec = "unrestricted";
+        else delete m.kubeExec;
+        save();
+        render();
+      });
+      const unrestricted = m.kubeExec === "unrestricted";
+      sections.push(el("section", { class: "set-section" }, [
+        el("h3", { text: "Guardrails" }),
+        el("p", { class: "set-lead", text: "Stops an agent from reading secrets out of a pod or changing what runs there. These apply to agents over MCP only — your own Kube Console is not restricted." }),
+        settingsRow(
+          "kube_exec commands",
+          unrestricted
+            ? "Any command runs as written, except on connections labelled production. An agent could read the environment, tokens and mounted Secrets, or kill processes."
+            : "Only a pipeline of read-only commands (ls, cat, tail, grep, find, ps, df…). The environment, service-account tokens, the pod's mounted Secrets and key files are refused, and variables, globs, redirection and chaining are never interpreted. The same path rules apply to kube_logs with source=file.",
+          execSel
+        ),
+        settingsRow(
+          "Mask credentials in output",
+          "Passwords, tokens, API keys, JWTs, private keys and URL passwords in kube logs and exec output are replaced with [REDACTED] before the agent sees them.",
+          checkbox(m.redactSecrets !== false, (on) => {
+            if (on) delete m.redactSecrets;
+            else m.redactSecrets = false;
+            save();
+            render();
+          })
+        ),
       ]));
 
       // ---- connections ------------------------------------------------
@@ -933,7 +1053,13 @@ still a delete.`;
     }
     applyTheme(state.theme || "dark");
     applyNav();
+    DevtilAgents.init({ getState: () => state, save, rerender: renderAll, openSettings: () => openSettings() });
+    DevtilAgents.bindSidebar(document.getElementById("agent-search"), document.getElementById("add-agent"));
     renderAll();
+    // the agent count in the switcher is worth having from the start; the
+    // space itself loads fully when it is entered
+    if (inAgents()) DevtilAgents.enter();
+    else DevtilAgents.refresh().then(renderSpace);
     connectDesktopShell();
   }
 

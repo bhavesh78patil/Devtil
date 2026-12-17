@@ -320,6 +320,34 @@ func (b *Bundle) Delete(bundlePath string) error {
 	return nil
 }
 
+// DeleteTree removes a whole folder of the bundle — every concept under it.
+// The bundle root itself can never be removed this way.
+func (b *Bundle) DeleteTree(folder string) error {
+	clean := strings.Trim(path.Clean("/"+strings.TrimSpace(folder)), "/")
+	if clean == "" || clean == "." {
+		return errors.New("okf: refusing to delete the bundle root")
+	}
+	full := filepath.Join(b.root, filepath.FromSlash(clean))
+	rel, err := filepath.Rel(b.root, full)
+	if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+		return fmt.Errorf("okf: %s is outside the bundle", folder)
+	}
+	return os.RemoveAll(full)
+}
+
+var slugBad = regexp.MustCompile(`[^a-z0-9]+`)
+
+// Slug turns a human name into a path segment: "Kafka Investigator!" →
+// "kafka-investigator". Empty input yields "".
+func Slug(name string) string {
+	s := slugBad.ReplaceAllString(strings.ToLower(strings.TrimSpace(name)), "-")
+	s = strings.Trim(s, "-")
+	if len(s) > 60 {
+		s = strings.Trim(s[:60], "-")
+	}
+	return s
+}
+
 // List walks the bundle and returns every document, sorted by path. Bodies
 // are included; callers that only need metadata can ignore them.
 func (b *Bundle) List() ([]*Doc, error) {
@@ -360,7 +388,14 @@ type SearchOptions struct {
 	Query string   // case-insensitive substring over title, description, path and body
 	Type  string   // exact concept type
 	Tags  []string // document must carry all of these
-	Limit int
+	// Under scopes the search to one folder of the bundle, e.g.
+	// "/agents/reviewer/memory" — how an agent recalls its own memory
+	// without wading through everyone else's.
+	Under string
+	// Recent orders newest-modified first instead of by path: memory is
+	// recalled by recency far more often than by name.
+	Recent bool
+	Limit  int
 }
 
 // Search returns the documents matching opt, most specific filters first.
@@ -370,8 +405,21 @@ func (b *Bundle) Search(opt SearchOptions) ([]*Doc, error) {
 		return nil, err
 	}
 	q := strings.ToLower(strings.TrimSpace(opt.Query))
+	under := ""
+	if strings.TrimSpace(opt.Under) != "" {
+		under = "/" + strings.Trim(path.Clean("/"+strings.TrimSpace(opt.Under)), "/") + "/"
+		if under == "//" {
+			under = ""
+		}
+	}
+	if opt.Recent {
+		sort.SliceStable(all, func(i, j int) bool { return all[i].ModTime > all[j].ModTime })
+	}
 	var out []*Doc
 	for _, d := range all {
+		if under != "" && !strings.HasPrefix(d.Path, under) {
+			continue
+		}
 		if opt.Type != "" && !strings.EqualFold(d.Type(), opt.Type) {
 			continue
 		}

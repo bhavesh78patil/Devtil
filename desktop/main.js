@@ -39,9 +39,11 @@ function findBinary() {
  *
  * The shell used to hardcode 8347 and, when that was taken, silently attach to
  * whatever was already listening — so opening the app while `devtil` ran in a
- * browser gave you a second window onto someone else's process. Passing
- * `-port 0` lets the OS pick a free one, and the binary already logs
- * "devtil running at <url>", so the URL is read back rather than assumed.
+ * browser gave you a second window onto someone else's process. The binary
+ * binds its saved port (8347 unless changed in Settings) and, only if that is
+ * taken, the next free one after it; it logs "devtil running at <url>", so the
+ * URL is read back rather than assumed. Not passing `-port 0` keeps the MCP
+ * URL that coding tools have saved stable across restarts.
  */
 function startBackend() {
   const bin = findBinary();
@@ -51,7 +53,7 @@ function startBackend() {
     return Promise.resolve(process.env.DEVTIL_URL || "http://127.0.0.1:8347");
   }
   return new Promise((resolve, reject) => {
-    backend = spawn(bin, ["-port", "0", "-no-browser"], { stdio: ["ignore", "pipe", "pipe"] });
+    backend = spawn(bin, ["-no-browser"], { stdio: ["ignore", "pipe", "pipe"] });
 
     const timer = setTimeout(() => reject(new Error("the backend did not report a URL within 15s")), 15000);
     const settle = (url) => { clearTimeout(timer); resolve(url); };
