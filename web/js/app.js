@@ -871,6 +871,43 @@ still a delete.`;
         ...groupNodes,
       ]));
 
+      // ---- guardrails -------------------------------------------------
+      // What an agent may do inside a pod. Read-only is the default and is
+      // always enforced for connections labelled production.
+      const execSel = el("select", { class: "set-env" }, [
+        el("option", { value: "readonly", text: "Read-only commands" }),
+        el("option", { value: "unrestricted", text: "Unrestricted" }),
+      ]);
+      execSel.value = m.kubeExec === "unrestricted" ? "unrestricted" : "readonly";
+      execSel.addEventListener("change", () => {
+        if (execSel.value === "unrestricted") m.kubeExec = "unrestricted";
+        else delete m.kubeExec;
+        save();
+        render();
+      });
+      const unrestricted = m.kubeExec === "unrestricted";
+      sections.push(el("section", { class: "set-section" }, [
+        el("h3", { text: "Guardrails" }),
+        el("p", { class: "set-lead", text: "Stops an agent from reading secrets out of a pod or changing what runs there. These apply to agents over MCP only — your own Kube Console is not restricted." }),
+        settingsRow(
+          "kube_exec commands",
+          unrestricted
+            ? "Any command runs as written, except on connections labelled production. An agent could read the environment, tokens and mounted Secrets, or kill processes."
+            : "Only a pipeline of read-only commands (ls, cat, tail, grep, find, ps, df…). The environment, service-account tokens, the pod's mounted Secrets and key files are refused, and variables, globs, redirection and chaining are never interpreted. The same path rules apply to kube_logs with source=file.",
+          execSel
+        ),
+        settingsRow(
+          "Mask credentials in output",
+          "Passwords, tokens, API keys, JWTs, private keys and URL passwords in kube logs and exec output are replaced with [REDACTED] before the agent sees them.",
+          checkbox(m.redactSecrets !== false, (on) => {
+            if (on) delete m.redactSecrets;
+            else m.redactSecrets = false;
+            save();
+            render();
+          })
+        ),
+      ]));
+
       // ---- connections ------------------------------------------------
       // Picking the wrong cluster is the expensive mistake, so this section
       // is about targeting as much as it is about access: which systems an

@@ -681,6 +681,19 @@ func (s *Server) registerKube() {
 					resolvedFrom += fmt.Sprintf(", first %d of %d pods", max, len(pods))
 				}
 			}
+			if a.Str("source") == "file" && a.policy.kubeExecGuarded(chosen.Env) {
+				// Reading a "log file" is an exec in disguise; hold it to the
+				// same rules, against each pod's own secret mounts.
+				for _, p := range pods {
+					mounts, err := kube.PodSecretMounts(conn, ns, p)
+					if err != nil {
+						return nil, fmt.Errorf("blocked by Devtil's kube guardrails: could not read pod %s's spec to find its secret mounts (%v)", p, err)
+					}
+					if err := (kube.Guard{Extra: mounts}).CheckPath(a.Str("filePath")); err != nil {
+						return nil, err
+					}
+				}
+			}
 			res, err := kube.Logs(kube.LogsRequest{
 				Conn:         conn,
 				Namespace:    ns,
@@ -697,6 +710,14 @@ func (s *Server) registerKube() {
 			if err != nil {
 				return nil, err
 			}
+			if a.policy.redactSecrets() {
+				// redact the joined text: a private key spans several lines
+				masked, n := kube.Redact(strings.Join(res.Lines, "\n"))
+				if n > 0 {
+					res.Lines = strings.Split(masked, "\n")
+					res.Redacted = n
+				}
+			}
 			out := withConnection(res, chosen).(map[string]any)
 			// Say which pods were actually read and how they were found — the
 			// set backing a service changes, so "checkout" alone is not a
@@ -710,9 +731,13 @@ func (s *Server) registerKube() {
 	})
 
 	s.register(&Tool{
-		Name:        "kube_exec",
-		Title:       "Run a command in a pod",
-		Description: "Run a shell command inside a pod's container and return its combined output. This executes on a live pod — keep commands read-only unless the developer asked for a change.",
+		Name:  "kube_exec",
+		Title: "Run a command in a pod",
+		Description: "Run a command inside a pod's container and return its combined output. " +
+			"By default Devtil only accepts a pipeline of read-only commands (ls, cat, head, tail, grep, find, ps, df, wc, …) " +
+			"and refuses anything that reads the environment, service-account tokens, mounted Secrets or key files, " +
+			"or that could kill processes or change files; variables, globs, redirection and chaining are not interpreted. " +
+			"Credentials in the output are masked. If a command is refused, the message says why — do not try to work around it; ask the developer.",
 		Schema: obj(merge(connectionArg("Kube Console"), kubeConnProps, map[string]any{
 			"namespace": str("Namespace the pod is in."),
 			"pod":       str("Pod name."),
@@ -737,6 +762,20 @@ func (s *Server) registerKube() {
 			if err != nil {
 				return nil, err
 			}
+			guarded := a.policy.kubeExecGuarded(chosen.Env)
+			if guarded {
+				// The pod's own Secret mounts are only known from its spec.
+				// Without them the guard would be guessing, so fail closed.
+				mounts, err := kube.PodSecretMounts(conn, ns, pod)
+				if err != nil {
+					return nil, fmt.Errorf("blocked by Devtil's kube guardrails: could not read pod %s's spec to find its secret mounts (%v)", pod, err)
+				}
+				safe, err := kube.Guard{Extra: mounts}.CheckCommand(cmd)
+				if err != nil {
+					return nil, err
+				}
+				cmd = safe
+			}
 			res, err := kube.Exec(kube.ExecRequest{
 				Conn:      conn,
 				Namespace: ns,
@@ -748,7 +787,16 @@ func (s *Server) registerKube() {
 			if err != nil {
 				return nil, err
 			}
-			return withConnection(res, chosen), nil
+			out := withConnection(res, chosen).(map[string]any)
+			out["guard"] = map[bool]string{true: KubeExecReadOnly, false: KubeExecUnrestricted}[guarded]
+			if a.policy.redactSecrets() {
+				masked, n := kube.Redact(res.Output)
+				out["output"] = masked
+				if n > 0 {
+					out["redacted"] = n
+				}
+			}
+			return out, nil
 		},
 	})
 }

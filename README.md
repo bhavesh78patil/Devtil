@@ -199,6 +199,37 @@ takes effect on the agent's next call — nothing to restart:
   `production`, and mark one per tool as the default an agent gets when it
   doesn't name a system.
 
+### Kubernetes guardrails
+
+Agents get `kube_exec` and `kube_logs`, so Devtil keeps them from reading
+secrets out of a pod or changing what runs in it. This applies to agents over
+MCP only; your own Kube Console is not restricted.
+
+- **Read-only commands (default).** `kube_exec` accepts a pipeline of
+  read-only programs only: `ls cat head tail grep find sort uniq cut tr wc
+  stat file du df ps free uptime date id whoami hostname uname nproc netstat
+  ss getent echo zcat zgrep`. Shells, `env`/`printenv`, `kill`/`pkill`, `rm`,
+  `curl`, `awk`/`sed`/`jq` and anything else are refused, as are the
+  dangerous options of allowed programs (`find -exec/-delete`, `sort -o`,
+  `ps e`, `tail -f`, `date -s`, recursive searches from `/`, and so on).
+- **The command is never interpreted.** Devtil parses it and re-quotes every
+  word before it reaches `sh -c`, so `$VARS`, `$(…)`, backticks, globs,
+  redirection, `;`/`&&` and quote tricks like `e''nv` can't hide anything.
+- **Secret paths are off limits:** `/proc/*/environ`, `cmdline` and memory
+  (only harmless `/proc` entries such as `meminfo` and `<pid>/status` are
+  readable), `/var/run/secrets` and `/run/secrets`, `/etc/shadow`, `/root`,
+  `.ssh`, `.aws`, `.kube`, `.env`, `*.pem`/`*.key` and similar. Devtil also
+  reads the pod's spec and refuses every path where *that pod* mounts a
+  Secret, a projected service-account token or a CSI secret store; if it
+  can't read the spec, it refuses the command. `kube_logs` with
+  `source=file` follows the same path rules.
+- **Credentials are masked** in log and exec output (`password=…`,
+  `Authorization: Bearer …`, JWTs, AWS/GitHub/Slack/OpenAI-style keys,
+  private keys, `scheme://user:pass@`) before the model sees them.
+
+Settings → Guardrails can switch `kube_exec` to *unrestricted* and turn
+masking off. A connection labelled `production` stays read-only regardless.
+
 ### Making agents actually use it
 
 Connecting Devtil gives an agent the **ability** to use the knowledge bundle,

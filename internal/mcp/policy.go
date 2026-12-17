@@ -133,6 +133,14 @@ type Policy struct {
 	// production connection is never selected automatically — an agent has
 	// to name it, which means a human decided.
 	Env map[string]string `json:"env"`
+	// KubeExec is how much freedom kube_exec has: "readonly" (the default,
+	// also when empty) accepts only a pipeline of read-only commands and
+	// refuses paths that hold secrets; "unrestricted" passes the command
+	// through. A connection labelled production is always read-only.
+	KubeExec string `json:"kubeExec"`
+	// RedactSecrets masks credentials in kube log and exec output before
+	// the model sees them. Nil means on.
+	RedactSecrets *bool `json:"redactSecrets"`
 
 	// scope narrows everything above to one agent's share of it, on that
 	// agent's own endpoint. Never persisted: it is derived per request from
@@ -185,6 +193,20 @@ func DefaultPolicy() Policy {
 	on := true
 	return Policy{Enabled: &on, ConnectionsAll: &on}
 }
+
+// Kube exec modes.
+const (
+	KubeExecReadOnly     = "readonly"
+	KubeExecUnrestricted = "unrestricted"
+)
+
+// kubeExecGuarded reports whether kube_exec must go through the read-only
+// guard for a connection in the given environment.
+func (p Policy) kubeExecGuarded(env string) bool {
+	return p.KubeExec != KubeExecUnrestricted || strings.EqualFold(env, EnvProduction)
+}
+
+func (p Policy) redactSecrets() bool { return p.RedactSecrets == nil || *p.RedactSecrets }
 
 func (p Policy) IsEnabled() bool { return p.Enabled == nil || *p.Enabled }
 
