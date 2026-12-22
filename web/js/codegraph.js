@@ -3,7 +3,7 @@
 "use strict";
 
 (() => {
-  const { registerTool, el, api, copyBtn, setStatus, confirmDialog, debounce } = Devtil;
+  const { registerTool, el, api, copyBtn, setStatus, confirmDialog, promptDialog, debounce } = Devtil;
 
   const SVG = "http://www.w3.org/2000/svg";
   function svg(tag, attrs = {}, kids = []) {
@@ -498,6 +498,64 @@
         go();
       }
 
+      // ---- review comments ---------------------------------------------------
+      let showClosed = false;
+
+      async function addComment(path) {
+        const text = await promptDialog(`Comment on ${path}. Start with a line number to pin it, e.g. "42: retries never stop".`, "");
+        if (!text || !text.trim()) return;
+        const m = text.trim().match(/^(\d+)\s*:\s*([\s\S]+)$/);
+        try {
+          await api("POST", url("comments"), { path, line: m ? Number(m[1]) : 0, severity: "should", title: m ? m[2] : text.trim() });
+          drawReview();
+        } catch (e) { fail(e); }
+      }
+
+      const asMarkdown = (list) => list.map((c) =>
+        `- **${c.severity}** \`${c.path}${c.line ? ":" + c.line : ""}\` ${c.title}` + (c.body ? `\n  ${c.body.replace(/\n/g, "\n  ")}` : "") +
+        (c.suggestion ? `\n\n  \`\`\`\n  ${c.suggestion.replace(/\n/g, "\n  ")}\n  \`\`\`` : "") + `\n  — ${c.author}`).join("\n");
+
+      async function commentsBox() {
+        let r;
+        try { r = await api("GET", url("comments")); } catch (e) { return el("div", { class: "kg-empty", text: e.message }); }
+        const open = r.comments.filter((c) => c.status === "open"), closed = r.comments.length - open.length;
+        const act = (c, status, label, ask) => el("button", { class: "btn", text: label, onclick: async () => {
+          let note = "";
+          if (ask) {
+            note = await promptDialog("Why? Agents see this and will not raise it again.", "");
+            if (note === null || note === undefined) return;
+          }
+          try {
+            await api("PUT", `/api/code/workspaces/${encodeURIComponent(d.ws)}/comments/${c.id}`, { status, note });
+            drawReview();
+          } catch (e) { fail(e); }
+        } });
+        const card = (c) => el("div", { class: `cg-comment ${c.severity} ${c.status}` }, [
+          el("div", { class: "toolbar" }, [
+            el("span", { class: "cg-sev", text: c.severity }),
+            el("span", { class: "cg-comment-title", text: c.title }),
+            c.outdated ? el("span", { class: "chip", title: "The line this was about has changed or is gone", text: "outdated" }) : "",
+            el("span", { class: "spacer" }),
+            ...(c.status === "open" ? [act(c, "resolved", "Resolve"), act(c, "dismissed", "Dismiss", true)] : [act(c, "open", "Reopen")]),
+          ]),
+          el("div", { class: "set-note" }, [fileLink(c.path, c.line, c.in || ""), `  ·  ${c.author}`]),
+          c.body ? el("p", { text: c.body }) : "",
+          c.suggestion ? el("pre", { class: "set-code", text: c.suggestion }) : "",
+          c.status !== "open" ? el("div", { class: "set-note", text: `${c.status} by ${c.closedBy}${c.note ? ": " + c.note : ""}` }) : "",
+        ]);
+        const box = el("div", { class: "cg-comments" });
+        const draw = () => box.replaceChildren(
+          el("div", { class: "toolbar" }, [
+            el("span", { class: "pane-label", text: `Comments (${open.length} open)` }), el("span", { class: "spacer" }),
+            closed ? el("button", { class: "btn", text: showClosed ? "Hide closed" : `Show ${closed} closed`, onclick: () => { showClosed = !showClosed; draw(); } }) : "",
+            open.length ? copyBtn(() => asMarkdown(open), "Copy as Markdown") : "",
+          ]),
+          ...(showClosed ? r.comments : open).map(card),
+          r.comments.length ? "" : el("div", { class: "set-note", text: "None yet. Run a reviewer from the Agents space in your coding tool and its comments appear here, or add one next to a file below." }));
+        draw();
+        return box;
+      }
+
       async function drawReview() {
         const mine = run;
         main.replaceChildren(el("div", { class: "kg-empty", text: "Comparing…" }));
@@ -511,15 +569,17 @@
           if (mine === run && d.view === "review") main.replaceChildren(head, el("div", { class: "kg-empty", text: e.message }));
           return;
         }
+        const talk = await commentsBox();
         if (mine !== run || d.view !== "review") return;
         head.append(el("span", { class: "set-note", text: r.compared.map((c) => `${c.branch} since it left ${c.base} at ${c.mergeBase}`).join(" · ") }));
         if (!r.filesChanged) {
-          main.replaceChildren(head, el("div", { class: "kg-empty", text: "This branch has no changes of its own." }));
+          main.replaceChildren(head, el("div", { class: "cg-scroll" }, [el("div", { class: "kg-empty", text: "This branch has no changes of its own." }), talk]));
           return;
         }
         const names2 = (label, l, cls) => (l || []).length ? el("div", { class: "cg-syms " + cls }, [el("span", { class: "cg-kind", text: label }), l.join(", ")]) : "";
         main.replaceChildren(head, el("div", { class: "cg-scroll" }, [
           el("p", { text: `${plural(r.filesChanged, "file")} changed, +${r.linesAdded} −${r.linesRemoved}. Affects ${plural(r.unchangedFilesAffectedTotal, "unchanged file")}.` }),
+          talk,
           ...section("Look closer at", r.lookCloserAt.map((a) => el("div", { class: "cg-attn " + a.kind }, [
             el("span", { class: "mono", text: (a.path || "") + (a.line ? ":" + a.line : "") }), el("span", { text: a.detail }),
             a.where ? el("span", { class: "dim mono", text: a.where.join("  ") }) : "",
@@ -531,6 +591,7 @@
               el("div", { class: "toolbar" }, [
                 f.status === "deleted" ? el("span", { class: "mono", text: f.path }) : fileLink(f.path),
                 el("span", { class: "chip", text: f.status }), el("span", { class: "set-note", text: `+${f.added} −${f.removed}` + (f.usedByFiles ? ` · used by ${plural(f.usedByFiles, "file")}` : "") }),
+                f.status === "deleted" ? "" : el("button", { class: "cg-link dim", text: "+ comment", onclick: () => addComment(f.path) }),
               ]),
               names2("new", f.newSymbols, "add"), names2("changed", f.changedSymbols, "chg"), names2("removed", f.removedSymbols, "del"),
             ])),

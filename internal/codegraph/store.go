@@ -189,6 +189,7 @@ func (s *Store) Remove(id string) error {
 	if err := s.save(kept); err != nil {
 		return err
 	}
+	os.Remove(s.commentsFile(*gone))
 	used := map[string]bool{}
 	for _, w := range kept {
 		for _, r := range reposOf(w) {

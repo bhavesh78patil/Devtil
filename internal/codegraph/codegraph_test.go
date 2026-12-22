@@ -416,3 +416,75 @@ func TestReviewBasePrefersFreshest(t *testing.T) {
 		t.Errorf("%d files against %s", r.Files, r.Compared[0].Base)
 	}
 }
+
+func TestComments(t *testing.T) {
+	s, w, dir := open(t, system)
+	run(t, dir, "branch", "other")
+	g := graph(t, s, w, "")
+	key := "AKIA" + "ABCDEFGHIJKLMNOP"
+	add := func(g *Graph, c ...Comment) []AddResult {
+		t.Helper()
+		r, err := s.AddComments(g, "Reviewer", c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	r := add(g,
+		Comment{Path: "internal/store/store.go", Line: 5, Severity: "must", Title: "Close leaks", Body: "uses " + key},
+		Comment{Path: "README.md", Line: 3, Severity: "nit", Title: "Vague"},
+		Comment{Path: "internal/store/store.go", Line: 999, Title: "x"},
+		Comment{Path: "nope.go", Title: "x"},
+		Comment{Path: "../outside.go", Title: "x"},
+		Comment{Path: "main.go", Severity: "urgent", Title: "x"},
+	)
+	for i, x := range r {
+		if (x.Rejected == "") != (i < 2) {
+			t.Errorf("%d: %+v", i, x)
+		}
+	}
+	// the line moves, and the comment with it
+	put(t, dir, map[string]string{"internal/store/store.go": "package store\n\n// new\n\nfunc Open() {}\n\nfunc Close() {}\n"})
+	g = graph(t, s, w, "")
+	list, counts, err := s.Comments(g, CommentFilter{})
+	if err != nil || len(list) != 2 || counts["open"] != 2 {
+		t.Fatalf("%v %v %v", list, counts, err)
+	}
+	if c := list[0]; c.Severity != "must" || c.Line != 7 || c.Outdated || c.In != "Close" {
+		t.Errorf("%+v", c)
+	}
+	data, _ := os.ReadFile(s.commentsFile(w))
+	if strings.Contains(string(data), key) {
+		t.Error("a credential was stored in a comment")
+	}
+	// another branch has its own
+	if l, _, _ := s.Comments(graph(t, s, w, "other"), CommentFilter{Status: "all"}); len(l) != 0 {
+		t.Errorf("leaked to another branch: %v", l)
+	}
+	if x := add(graph(t, s, w, "other"), Comment{Path: "README.md", Line: 1, Title: "On other"}); x[0].Rejected != "" {
+		t.Errorf("a branch that is not checked out: %+v", x)
+	}
+	// repeating updates; dismissing is final for agents
+	if x := add(g, Comment{Path: "internal/store/store.go", Line: 7, Severity: "should", Title: "close leaks"}); !x[0].Updated || x[0].ID != list[0].ID {
+		t.Errorf("repeat: %+v", x)
+	}
+	if err := s.SetComment(w, []string{list[0].ID}, CommentDismissed, "by design", "You"); err != nil {
+		t.Fatal(err)
+	}
+	if x := add(g, Comment{Path: "internal/store/store.go", Line: 7, Title: "Close leaks"}); !strings.Contains(x[0].Rejected, "by design") {
+		t.Errorf("dismissed came back: %+v", x)
+	}
+	if s.SetComment(w, []string{list[0].ID}, CommentResolved, "", "a") == nil || s.SetComment(w, []string{"zz"}, CommentResolved, "", "a") == nil {
+		t.Error("resolving a dismissed or unknown comment must fail")
+	}
+	os.Remove(filepath.Join(dir, "README.md"))
+	if l, _, _ := s.Comments(graph(t, s, w, ""), CommentFilter{}); len(l) != 1 || !l[0].Outdated {
+		t.Errorf("a comment on a deleted file is outdated: %+v", l)
+	}
+	run(t, dir, "branch", "-qD", "other")
+	add(g, Comment{Path: "main.go", Title: "again"})
+	data, _ = os.ReadFile(s.commentsFile(w))
+	if strings.Contains(string(data), "On other") {
+		t.Error("comments of a deleted branch stay")
+	}
+}

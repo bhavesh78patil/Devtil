@@ -237,6 +237,8 @@ func (s *Server) registerCode() {
 		},
 	})
 
+	s.registerCodeComments()
+
 	s.register(&Tool{
 		Name: "code_workspace_add", Title: "Add a code workspace",
 		Description: "Add a project to the code graph: a git repository, or a folder holding several. Nothing in it is changed.",
@@ -297,8 +299,22 @@ If something you need to know is not in the code or the knowledge bundle, ask ra
 1. Call code_review_guide with workspace set to your current working directory.
 2. Read the diff in the order of readInThisOrder. Skim supporting steps.
 3. Follow up every entry in lookCloserAt. For symbols that changed or were removed, check the callers with code_references.
-4. Report findings by severity (must fix, should fix, nit), each with path:line, what goes wrong in practice and the fix. Do not flag style a formatter would fix, and do not invent problems: finding none is fine.
+4. Report findings by severity (must fix, should fix, nit), each with path:line, what goes wrong in practice and the fix. If code_comment_add is available, record them with it as well. Do not flag style a formatter would fix, and do not invent problems: finding none is fine.
 5. End with one or two sentences: what the change does, whether it is ready to merge, and which tests from testsToRun were or were not run.`,
+	},
+	{
+		// agent_list is what an agent's own endpoint never has: one reviewer
+		// cannot run the others.
+		name: "review_team", title: "Review a branch with every reviewer", tool: "agent_list",
+		desc: "Run each reviewer agent defined in Devtil over the current branch and combine what they find.",
+		arg:  "focus", argDesc: "Branch, base or area to focus on (optional).",
+		text: `Review the current branch with every reviewer agent the developer has set up in Devtil.
+
+1. Call agent_list. Pick the agents whose purpose is reviewing code. If there are none, say that the review team can be added in Devtil's Agents space, and stop.
+2. For each one, call agent_load and do that review, following only that agent's instructions for that pass. If you can run subagents, give each reviewer its own so they do not influence each other.
+3. Each reviewer records its findings with code_comment_add, passing its own id as agent.
+4. Then call code_comments. Where two reviewers raised the same problem, resolve the weaker one with the note "duplicate of <id>".
+5. Finish with a verdict: ready to merge or not, the must-fix list with path:line, and one line per reviewer. Do not change any code.`,
 	},
 }
 

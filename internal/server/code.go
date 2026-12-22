@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"path/filepath"
@@ -95,6 +96,35 @@ func (s *Server) codeRoutes(mux *http.ServeMux) {
 	query("references", func(g *codegraph.Graph, r *http.Request) (any, error) {
 		return g.References(r.URL.Query().Get("symbol"), 200)
 	})
+	query("comments", func(g *codegraph.Graph, r *http.Request) (any, error) {
+		list, counts, err := s.code().Comments(g, codegraph.CommentFilter{Status: "all"})
+		return map[string]any{"comments": list, "counts": counts}, err
+	})
+	mux.HandleFunc("POST /api/code/workspaces/{id}/comments", s.codeWorkspace(func(ws codegraph.Workspace, r *http.Request) (any, error) {
+		var c codegraph.Comment
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&c); err != nil {
+			return nil, err
+		}
+		g, err := s.code().Graph(ws, r.URL.Query().Get("branch"), false)
+		if err != nil {
+			return nil, err
+		}
+		res, err := s.code().AddComments(g, "You", []codegraph.Comment{c})
+		if err != nil {
+			return nil, err
+		}
+		if res[0].Rejected != "" {
+			return nil, errors.New(res[0].Rejected)
+		}
+		return res[0], nil
+	}))
+	mux.HandleFunc("PUT /api/code/workspaces/{id}/comments/{comment}", s.codeWorkspace(func(ws codegraph.Workspace, r *http.Request) (any, error) {
+		var in struct{ Status, Note string }
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&in); err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true}, s.code().SetComment(ws, []string{r.PathValue("comment")}, in.Status, in.Note, "You")
+	}))
 	query("review", func(g *codegraph.Graph, r *http.Request) (any, error) {
 		return g.Review(r.URL.Query().Get("base"))
 	})

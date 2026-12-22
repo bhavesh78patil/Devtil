@@ -280,6 +280,39 @@ and gets `agent_load`, `memory_search`, `memory_read`, `memory_write` and
 MCP **prompt**, so it shows up in Claude Code's `/` menu and the prompt pickers
 of other clients, and `agent_list` / `agent_load` take an `agent` argument.
 
+### The code review team
+
+Six agents that work as they are. Add all of them with one click in the Agents
+space; an agent you already have by the same name is left alone.
+
+| Agent | Looks for |
+|---|---|
+| **Code reviewer** | Bugs, edge cases and callers the change breaks. Start with this one |
+| **Security reviewer** | Missing access checks, injection, leaked secrets and data |
+| **Architecture reviewer** | Wrong-way dependencies, broken contracts, duplication |
+| **Test reviewer** | Changed behaviour that no test would catch |
+| **Performance & reliability reviewer** | Work that grows with data, missing timeouts and limits, failure half way |
+| **Review fixer** | Works through the open comments: fixes, tests, resolves |
+
+To use them:
+
+1. Add your project as a workspace in the **Code Graph** tool.
+2. Connect your coding tool to Devtil's main `/mcp` endpoint, pick a reviewer
+   from its prompt menu (`/` in Claude Code), or **review_team** to run them all.
+3. Read the comments under **Code Graph → Branch review**. Resolve them, dismiss
+   them with a reason, copy them as Markdown, or run the Review fixer.
+
+The reviewers run in your coding tool, which reads the code itself. The code
+graph tells them where to look: what changed, who calls it, which tests reach it.
+
+Comments belong to a branch and are pinned to a line, which they follow as the
+file changes. A comment on a file or line that does not exist is rejected, one
+you dismissed is not raised again, and text shaped like a known credential is
+masked. They stay in Devtil: nothing is written to the repository or posted to a
+pull request. Agents use `code_comment_add`, `code_comments` and
+`code_comment_resolve`; only you can dismiss. Turn the group off under
+Settings → MCP → **Review comments**.
+
 **Creating agents from a coding tool.** Tick *Agent management* in
 Settings → MCP (it ships off) and the main `/mcp` endpoint gains
 `agent_save` — create an agent, or change only the fields you pass — and
@@ -319,7 +352,8 @@ graph themselves, so there is nothing to keep up to date. As a yardstick, a
 Graphs of deleted branches are dropped.
 
 **What is stored:** names, signatures with string values blanked, line numbers
-and imports, in `<data dir>/codegraph`. No source text. Files git ignores,
+and imports, in `<data dir>/codegraph`. No source text, other than what a
+reviewer quotes in a comment. Files git ignores,
 vendored code and symlinks are not read, git is only ever asked to read, and
 nothing goes over the network.
 
@@ -334,6 +368,7 @@ nothing goes over the network.
 | `code_references` | Definitions and uses of a symbol on that branch |
 | `code_impact` | What depends on the files you mean to change, and which tests reach them |
 | `code_review_guide` | A branch's changes in reading order, with what to look closer at |
+| `code_comment_add` / `code_comments` / `code_comment_resolve` | Leave, read and resolve review comments on a branch |
 
 Each takes `workspace` (an agent can pass its working directory, and a worktree
 path selects that worktree's branch) and `branch`. Every answer names the branch

@@ -63,6 +63,9 @@ If the `code_*` tools are available, use them before exploring by hand:
   plan.
 - **Before you commit**, `code_review_guide` on your own branch, and deal with
   what it says to look closer at.
+- **When you review**, record findings with `code_comment_add` so the developer
+  sees them in Devtil. When you fix one, `code_comment_resolve` it and say how.
+  Do not resolve a comment you only disagree with.
 
 Do not copy what the graph tells you into the knowledge bundle: it differs per
 branch and is always current. Record the *why* there: decisions and

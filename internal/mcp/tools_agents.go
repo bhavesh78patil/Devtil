@@ -288,7 +288,7 @@ func (s *Server) promptGet(name string, args map[string]string) (any, *rpcError)
 	}
 	text := agents.Brief(b, ag, 15)
 	if s.agent == "" {
-		text += fmt.Sprintf("\n\nUse the memory_* tools with agent: %q.", ag.Slug)
+		text += fmt.Sprintf("\n\nPass agent: %q to the memory_* tools and code_comment_add.", ag.Slug)
 	}
 	if task := strings.TrimSpace(args["task"]); task != "" {
 		text += "\n\n## Task\n\n" + task

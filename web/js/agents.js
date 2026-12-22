@@ -47,18 +47,6 @@ window.DevtilAgents = (() => {
 - Remember decisions and the reasons for them. Do not remember what the code graph can answer: it changes with every branch.`,
     },
     {
-      key: "reviewer", glyph: "CR", color: "blue", name: "Code reviewer",
-      description: "Reviews diffs against this team's conventions and past mistakes.",
-      groups: ["text", "code"], memory: true, knowledge: "read",
-      instructions: `Review the change you are given like a senior engineer on this team.
-
-- For a branch, start with code_review_guide: read in the order it gives and follow up everything it says to look closer at. Check callers of changed symbols with code_references.
-- Lead with correctness bugs, then missing tests, then readability. Skip style nits a formatter would fix.
-- Before reviewing, search your memory for conventions and past review findings in the same area.
-- When the developer tells you a convention ("we never…", "always…"), remember it.
-- Quote file:line for every finding and say why it matters.`,
-    },
-    {
       key: "oncall", glyph: "OC", color: "orange", name: "On-call investigator",
       description: "Investigates incidents across Kafka, databases, logs and Kubernetes.",
       groups: ["core", "kafka", "db", "elastic", "kube", "http"], memory: true, knowledge: "write",
@@ -90,6 +78,9 @@ window.DevtilAgents = (() => {
 - Be explicit about what is shipped, what is behind a flag and what is rolled back.`,
     },
   ];
+
+  // Agents that need no editing: added as they are, in one click.
+  const TEAM = window.DevtilReviewTeam.TEAM;
 
   let ctx = null;            // { getState, save, rerender, openSettings }
   let agents = [];           // [{agent, memories}]
@@ -161,6 +152,56 @@ window.DevtilAgents = (() => {
     space().activeAgent = "";
     ctx.rerender();
     document.querySelector(".ag-name-input")?.focus();
+  }
+
+  const fromTemplate = (t) => ({
+    name: t.name, description: t.description, instructions: t.instructions, glyph: t.glyph, color: t.color,
+    groups: [...t.groups], tools: [], connections: [], memory: t.memory, knowledge: t.knowledge,
+  });
+  const installed = (t) => agents.find((x) => x.agent.name.trim().toLowerCase() === t.name.toLowerCase());
+
+  /** Adds the ones not there yet. An agent you already have is never changed. */
+  async function addTeam(list) {
+    try {
+      for (const t of list) if (!installed(t)) await api("POST", "/api/agents", fromTemplate(t));
+    } catch (e) {
+      await refresh();
+      ctx.rerender();
+      const shown = document.querySelector(".ag-team-status");
+      if (shown) Devtil.setStatus(shown, "Could not add: " + e.message, "err");
+      return;
+    }
+    await refresh();
+    ctx.rerender();
+  }
+
+  function teamSection() {
+    const missing = TEAM.filter((t) => !installed(t));
+    return el("section", { class: "home-section" }, [
+      el("div", { class: "home-section-head" }, [
+        el("span", { class: "eyebrow", text: "Code review team" }),
+        missing.length ? el("button", {
+          class: "btn primary ag-add-team", text: missing.length === TEAM.length ? `Add all ${TEAM.length}` : `Add the other ${missing.length}`,
+          onclick: (e) => { e.currentTarget.disabled = true; addTeam(missing); },
+        }) : el("span", { class: "chip ok", text: "● Ready" }),
+      ]),
+      el("p", { class: "set-note", text: "Ready to use as they are. They read the branch with the code graph and leave comments under Code Graph → Branch review. Add your project in the Code Graph tool first. With Devtil connected to your coding tool, pick one from its / menu, or review_team to run them all." }),
+      el("div", { class: "ag-cards" }, TEAM.map((t) => {
+        const have = installed(t);
+        return el("button", {
+          class: "picker-card ag-card", title: have ? "Open this agent" : "Add this agent",
+          onclick: () => have ? select(have.agent.slug) : addTeam([t]),
+        }, [
+          agentGlyph(t),
+          el("span", { class: "pc-text" }, [
+            el("span", { class: "pc-name", text: t.name }),
+            el("span", { class: "pc-desc", text: t.description, title: t.description }),
+            el("span", { class: "ag-card-meta", text: have ? "✓ added · /mcp/agents/" + have.agent.slug : "+ add" }),
+          ]),
+        ]);
+      })),
+      el("div", { class: "status-line ag-team-status" }),
+    ]);
   }
 
   async function saveDraft(status) {
@@ -309,6 +350,7 @@ window.DevtilAgents = (() => {
             ]),
           ]))),
       ]) : null,
+      teamSection(),
       el("section", { class: "home-section" }, [
         el("div", { class: "home-section-head" }, [el("span", { class: "eyebrow quiet", text: "Start from a template" })]),
         el("div", { class: "ag-cards" }, TEMPLATES.map((t) =>
@@ -721,7 +763,7 @@ window.DevtilAgents = (() => {
     const desc = (a.description || a.name).replace(/\n/g, " ");
     return `---
 name: ${a.slug}
-description: ${desc}
+description: ${JSON.stringify(desc)}
 ---
 
 You are ${a.name}. Your instructions and memory live in Devtil.

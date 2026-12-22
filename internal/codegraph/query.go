@@ -645,9 +645,9 @@ type FileInfo struct {
 	Siblings   []string     `json:"samePackage,omitempty"` // Go: visible without an import
 }
 
-// locate accepts a workspace path, an absolute path, or an unambiguous tail
-// of one.
-func (g *Graph) locate(p string) (*file, error) {
+// relative turns a full path inside a repository or its worktree into a
+// workspace path, and tidies any other.
+func (g *Graph) relative(p string) string {
 	p = strings.TrimSpace(strings.ReplaceAll(p, `\`, "/"))
 	for i, r := range g.repos {
 		for _, root := range []string{r.path, g.targets[i].worktree} {
@@ -659,7 +659,12 @@ func (g *Graph) locate(p string) (*file, error) {
 			}
 		}
 	}
-	p = path.Clean(strings.TrimPrefix(p, "./"))
+	return path.Clean(strings.TrimPrefix(p, "./"))
+}
+
+// locate accepts a workspace path, a full path, or an unambiguous tail of one.
+func (g *Graph) locate(p string) (*file, error) {
+	p = g.relative(p)
 	if f := g.files[p]; f != nil && f.source() {
 		return f, nil
 	}

@@ -82,6 +82,11 @@ var Groups = []Group{
 		Tools: []string{"code_workspaces", "code_graph_generate", "code_overview", "code_search", "code_file", "code_references", "code_impact", "code_review_guide"},
 	},
 	{
+		ID: "code_review", Label: "Review comments",
+		Desc:  "Leave review comments on a branch, pinned to file and line, and mark them resolved. They are kept in Devtil and shown under Code Graph → Branch review; nothing is posted anywhere else.",
+		Tools: []string{"code_comment_add", "code_comments", "code_comment_resolve"},
+	},
+	{
 		ID: "code_admin", Label: "Add code workspaces",
 		Desc: "Lets an agent add a project to the code graph itself. Off unless you turn it on, so that you decide which repositories agents can look into; " +
 			"never available on an agent's own endpoint.",

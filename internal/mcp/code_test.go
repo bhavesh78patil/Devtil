@@ -106,3 +106,42 @@ func TestCodeAdminNeverOnAgentEndpoint(t *testing.T) {
 		t.Error("and must be refused if it tries")
 	}
 }
+
+// A reviewer leaves comments under its own name, and the fixer resolves them.
+func TestReviewCommentsOverMCP(t *testing.T) {
+	a := agents.Agent{Name: "Security reviewer", Instructions: "Look.", Groups: []string{"code", "code_review"}}
+	dir := agentBundle(t, a)
+	st := stateWith(t, map[string]any{"groups": map[string]any{"code_admin": true}}, nil)
+	main := newClient(t, Options{Store: st, OKFDir: dir})
+	main.mustCall("code_workspace_add", map[string]any{"paths": []any{codeRepo(t)}})
+	c := newClient(t, Options{Store: st, OKFDir: dir, Agent: "security-reviewer"})
+
+	got := c.mustCall("code_comment_add", map[string]any{"agent": "somebody-else", "comments": []any{
+		map[string]any{"path": "store/store.go", "line": 3, "severity": "must", "title": "Anyone can open it", "body": "No check."},
+		map[string]any{"path": "store/store.go", "line": 300, "severity": "must", "title": "Made up", "body": "x"},
+	}})
+	if !strings.Contains(got, `"kept": 1`) || !strings.Contains(got, "no line 300") {
+		t.Fatalf("add: %s", got)
+	}
+	list := main.mustCall("code_comments", map[string]any{})
+	if !strings.Contains(list, `"author": "Security reviewer"`) || strings.Contains(list, "somebody-else") {
+		t.Errorf("an agent's endpoint comments as itself: %s", list)
+	}
+	id := strings.Split(strings.Split(list, `"id": "`)[1], `"`)[0]
+	main.mustCall("code_comment_resolve", map[string]any{"ids": []any{id}, "note": "added a check"})
+	if got := c.mustCall("code_comments", map[string]any{}); !strings.Contains(got, `"open": 0`) {
+		t.Errorf("resolved: %s", got)
+	}
+
+	has := func(c *client) bool {
+		for _, p := range c.send("prompts/list", nil)["result"].(map[string]any)["prompts"].([]any) {
+			if p.(map[string]any)["name"] == "review_team" {
+				return true
+			}
+		}
+		return false
+	}
+	if !has(main) || has(c) {
+		t.Error("review_team belongs on the main endpoint only")
+	}
+}
