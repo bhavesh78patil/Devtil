@@ -77,6 +77,18 @@ var Groups = []Group{
 		Tools: []string{"api_collections", "api_request", "notepad_list", "notepad_read", "devtil_logs"},
 	},
 	{
+		ID: "code", Label: "Code graph",
+		Desc:  "Modules, symbols and dependencies of the projects added in the Code Graph tool, per git branch. Read-only: names, positions and git diffs' outline, never file contents.",
+		Tools: []string{"code_workspaces", "code_graph_generate", "code_overview", "code_search", "code_file", "code_references", "code_impact", "code_review_guide"},
+	},
+	{
+		ID: "code_admin", Label: "Add code workspaces",
+		Desc: "Lets an agent add a project to the code graph itself. Off unless you turn it on, so that you decide which repositories agents can look into; " +
+			"never available on an agent's own endpoint.",
+		Tools:      []string{"code_workspace_add"},
+		DefaultOff: true,
+	},
+	{
 		ID: "agents", Label: "Agents",
 		Desc:  "The agents defined in Devtil's Agents space: load one's instructions and read or write its memory (kept in the knowledge bundle).",
 		Tools: []string{"agent_list", "agent_load", "memory_search", "memory_read", "memory_write", "memory_forget"},
@@ -234,6 +246,10 @@ func (p Policy) allowsToolGlobally(name string) bool {
 	return !groupDefaultOff[group]
 }
 
+// adminGroup reports whether a group is reserved for the main endpoint: its
+// tools widen what agents can reach, so no agent may be given them.
+func adminGroup(id string) bool { return id == "agent_admin" || id == "code_admin" }
+
 // groupDefaultOff lists the groups that need an explicit opt-in.
 var groupDefaultOff = func() map[string]bool {
 	m := map[string]bool{}
@@ -282,7 +298,7 @@ func scopeFor(a *agents.Agent) *agentScope {
 		// the knowledge bundle and the agents group are governed by the
 		// agent's own Knowledge and Memory settings, not by its checklist;
 		// agent management is never available to an agent at all
-		if knowledgeTool[name] || groupOfTool[name] == "agents" || groupOfTool[name] == "agent_admin" {
+		if knowledgeTool[name] || groupOfTool[name] == "agents" || adminGroup(groupOfTool[name]) {
 			return
 		}
 		sc.tools[name] = true

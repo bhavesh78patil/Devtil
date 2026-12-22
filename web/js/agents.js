@@ -35,11 +35,24 @@ window.DevtilAgents = (() => {
   // agent's memory fills in the project-specific detail over time.
   const TEMPLATES = [
     {
+      key: "planner", glyph: "PL", color: "teal", name: "Planner",
+      description: "Plans changes from the code graph of the branch you are on, before any code is written.",
+      groups: ["code"], memory: true, knowledge: "write",
+      instructions: `You plan changes; you do not write the code.
+
+- Start with code_overview, passing your working directory as workspace, and check the answer names the right branch.
+- Search memory and the knowledge bundle for earlier decisions in the same area.
+- Find the code with code_search and code_file, then size the change with code_impact and code_references.
+- Deliver: the approach and the alternative you rejected, files to change in dependency order, callers affected, tests to add or run, open questions.
+- Remember decisions and the reasons for them. Do not remember what the code graph can answer: it changes with every branch.`,
+    },
+    {
       key: "reviewer", glyph: "CR", color: "blue", name: "Code reviewer",
       description: "Reviews diffs against this team's conventions and past mistakes.",
-      groups: ["text"], memory: true, knowledge: "read",
+      groups: ["text", "code"], memory: true, knowledge: "read",
       instructions: `Review the change you are given like a senior engineer on this team.
 
+- For a branch, start with code_review_guide: read in the order it gives and follow up everything it says to look closer at. Check callers of changed symbols with code_references.
 - Lead with correctness bugs, then missing tests, then readability. Skip style nits a formatter would fix.
 - Before reviewing, search your memory for conventions and past review findings in the same area.
 - When the developer tells you a convention ("we never…", "always…"), remember it.
@@ -424,7 +437,7 @@ window.DevtilAgents = (() => {
 
   function capabilities() {
     const a = draft;
-    const groups = (info && info.groups ? info.groups : []).filter((g) => g.id !== "agents" && g.id !== "agent_admin" && g.id !== "knowledge");
+    const groups = (info && info.groups ? info.groups : []).filter((g) => g.id !== "agents" && g.id !== "agent_admin" && g.id !== "code_admin" && g.id !== "knowledge");
     const toolSet = new Set(a.tools || []);
     const groupSet = new Set(a.groups || []);
 

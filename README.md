@@ -109,6 +109,7 @@ built on macOS/Windows.
 | **Timestamps** | Auto-detects epoch seconds/millis/date strings; converts to ISO, local, relative |
 | **Regex Tester** | Live match highlighting, capture groups, match list |
 | **Text Diff** | Line-by-line LCS diff with added/removed counts |
+| **Code Graph** | Map a **whole workspace per git branch**: its modules, what each file defines, and what depends on what, across a monorepo or a folder of separate repositories. **Map** (modules → folders → files, copy as Mermaid), **Modules**, **Search** and **Branch review**. Switching branches needs no checkout, uncommitted work is included, and a refresh reads only files that changed. This is the same graph agents plan from over MCP — see [Code graph](#code-graph) |
 | **Knowledge Graph** | Browse and edit an **Open Knowledge Format** bundle — markdown concepts with YAML frontmatter, linked into a graph. Concepts are grouped by type in a searchable, filterable list; the **graph view** is interactive — **scroll to zoom, drag the background to pan, drag a node to pin it** where you want it (pins persist), **hover a node to isolate its neighbourhood** while everything else fades, and node size tracks how many links a concept has so the hubs of a domain stand out. A **type legend** doubles as a filter, and links pointing at concepts that don't exist yet show as dashed red placeholders. Open any concept to edit its type, title, description, tags, status and markdown body, and to see what it **links to and is linked from**. **Export the whole bundle as a zip** to share or commit, and **import** someone else's — merged into yours, optionally under a folder, never overwriting your own work unless you ask. This is the same bundle `devtil mcp` gives AI agents.  The concept list is the **folder tree the bundle actually forms** (`/services`, `/tables`, `/runbooks`) with collapsible folders, per-folder counts and a type label on every concept — or grouped by type with one click, remembered either way; **search** filters the tree and opens every folder holding a match. |
 
 ## MCP — give the toolbox to an AI agent
@@ -294,6 +295,62 @@ frontmatter) and each memory is `/agents/<id>/memory/<title>.md` linking back
 to it. They appear in the Knowledge Graph, validate like any other concept and
 travel with a bundle export — so a team can share agents along with what they
 know. Writing a memory with the same title updates it instead of duplicating.
+
+## Code graph
+
+Agents plan badly when they rediscover a codebase by listing directories. The
+**Code Graph** tool gives them — and you — a map instead.
+
+Add a workspace: a git repository, or a folder that holds several. Devtil finds
+the modules (`go.mod`, `package.json`, `pom.xml`, Gradle, `pyproject.toml`,
+`Cargo.toml`, `.csproj`, Composer, Bundler, Dart, SwiftPM), reads what each file
+defines and imports, and links it up, across modules and across repositories.
+
+**One graph per branch.** Pick any local or remote branch; it does not have to
+be checked out. For a branch that *is* checked out, in the main folder or in a
+`git worktree`, uncommitted work is included. If a workspace has several
+repositories and one lacks the branch, its checked-out branch is used and the
+answer says so.
+
+**Light.** What is known about a file is stored once per content, not once per
+branch, so another branch costs only the files that differ. Queries refresh the
+graph themselves, so there is nothing to keep up to date. As a yardstick, a
+500,000-line TypeScript monorepo generated in about 2 seconds and took 0.5 MB.
+Graphs of deleted branches are dropped.
+
+**What is stored:** names, signatures with string values blanked, line numbers
+and imports, in `<data dir>/codegraph`. No source text. Files git ignores,
+vendored code and symlinks are not read, git is only ever asked to read, and
+nothing goes over the network.
+
+### From an agent
+
+| Tool | For |
+|---|---|
+| `code_workspaces` | What is mapped, with branches and worktrees |
+| `code_graph_generate` | Prepare or rebuild a branch's graph (the others do this as needed) |
+| `code_overview` | Modules, dependencies, entry points and the most-used files; `format=mermaid` for a diagram |
+| `code_search` / `code_file` | Find a symbol; outline a file and see who imports it |
+| `code_references` | Definitions and uses of a symbol on that branch |
+| `code_impact` | What depends on the files you mean to change, and which tests reach them |
+| `code_review_guide` | A branch's changes in reading order, with what to look closer at |
+
+Each takes `workspace` (an agent can pass its working directory, and a worktree
+path selects that worktree's branch) and `branch`. Every answer names the branch
+and commit it is about. Two prompts, **plan_change** and **review_branch**, put
+them together; in Claude Code they appear as slash commands. The Agents space has
+a matching **Planner** template.
+
+You choose which repositories are mapped. To let agents add them too, turn on
+**Add code workspaces** in Settings; it is off by default and never available on
+an agent's own endpoint.
+
+**Limits worth knowing.** Go is parsed fully; JavaScript/TypeScript, Python,
+Java, Kotlin, Scala, C#, Rust, PHP, Ruby, Swift, Dart, C/C++, Protobuf and SQL are
+read by a fast scanner that can miss unusual formatting. Dependencies come from
+imports, so wiring done at run time (dependency injection, reflection) does not
+show, nor do custom `tsconfig` path aliases other than `@/` and `~/`. References
+match by name. Files over 1 MB are skipped.
 
 ## Knowledge bundles (OKF)
 
@@ -514,6 +571,11 @@ Actions tab, where artifacts are downloadable from the run page.
 - **Knowledge bundle** (`internal/okf/`): reads and writes OKF v0.2 markdown
   bundles. Concept paths are clamped to the bundle root, so no `../` in a
   path an agent supplies can write outside it.
+- **Code graph** (`internal/codegraph/`): pure Go, so the binary still
+  cross-compiles; reads branches through `git cat-file` rather than checking
+  them out. The review guide's reading order is inspired by
+  [n8n Werk](https://github.com/n8n-io/werk), derived from the graph instead of
+  written by a model.
 - **Kube integration** shells out to `kubectl`, so it honours existing
   kubeconfigs, contexts and auth plugins. Two ways to reach a cluster that
   your machine can't talk to directly:

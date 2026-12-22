@@ -319,7 +319,7 @@ func (s *Server) refuseOnAgentEndpoint() error {
 // nothing.
 func checkCapabilities(groups, tools []string) error {
 	for _, g := range groups {
-		if g == "agents" || g == "agent_admin" || g == "knowledge" {
+		if g == "agents" || adminGroup(g) || g == "knowledge" {
 			return fmt.Errorf("group %q cannot be granted directly — use the memory and knowledge settings instead (agent management is never grantable)", g)
 		}
 		known := false
@@ -335,7 +335,7 @@ func checkCapabilities(groups, tools []string) error {
 		if !ok {
 			return fmt.Errorf("unknown tool %q", t)
 		}
-		if grp == "agents" || grp == "agent_admin" || grp == "knowledge" {
+		if grp == "agents" || adminGroup(grp) || grp == "knowledge" {
 			return fmt.Errorf("tool %q cannot be granted directly — memory and knowledge access come from the memory and knowledge settings", t)
 		}
 	}
@@ -345,7 +345,7 @@ func checkCapabilities(groups, tools []string) error {
 func (s *Server) registerAgentAdmin() {
 	groupIDs := []string{}
 	for _, g := range Groups {
-		if g.ID != "agents" && g.ID != "agent_admin" && g.ID != "knowledge" {
+		if g.ID != "agents" && !adminGroup(g.ID) && g.ID != "knowledge" {
 			groupIDs = append(groupIDs, g.ID)
 		}
 	}

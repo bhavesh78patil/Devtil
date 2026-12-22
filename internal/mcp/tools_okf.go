@@ -288,4 +288,5 @@ func (s *Server) registerAll() {
 	s.registerWorkspace()
 	s.registerOKF()
 	s.registerAgents()
+	s.registerCode()
 }
