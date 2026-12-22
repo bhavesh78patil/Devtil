@@ -48,6 +48,29 @@ shows how a whole domain hangs together when you are new to it.
 If the bundle turns out to be wrong or out of date, **fix it** in the same
 session. A stale concept is worse than a missing one.
 
+### Plan from the code graph
+
+If the `code_*` tools are available, use them before exploring by hand:
+
+- **Before planning a change**, call `code_overview` with `workspace` set to
+  your working directory. It gives the modules, how they depend on each other
+  and where things start. Check that the branch it reports is the one you are
+  on.
+- **To find code**, `code_search`, then `code_file` for the outline. Read only
+  the line ranges that matter.
+- **Before changing or removing something**, `code_impact` on the files and
+  `code_references` on the symbol. Put the callers and tests they name in your
+  plan.
+- **Before you commit**, `code_review_guide` on your own branch, and deal with
+  what it says to look closer at.
+- **When you review**, record findings with `code_comment_add` so the developer
+  sees them in Devtil. When you fix one, `code_comment_resolve` it and say how.
+  Do not resolve a comment you only disagree with.
+
+Do not copy what the graph tells you into the knowledge bundle: it differs per
+branch and is always current. Record the *why* there: decisions and
+constraints the code cannot show.
+
 ### Write down everything you establish
 
 The rule is simple: **if you worked it out and it will still be true next

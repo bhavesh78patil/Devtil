@@ -182,10 +182,11 @@ func (s *Server) dispatch(req request, policy Policy) (any, *rpcError) {
 		return map[string]any{"resourceTemplates": []any{}}, nil
 
 	case "prompts/list":
-		if !policy.AllowsTool("agent_load") {
-			return map[string]any{"prompts": []any{}}, nil
+		list := s.workflowPrompts(policy)
+		if policy.AllowsTool("agent_load") {
+			list = append(s.promptList(), list...)
 		}
-		return map[string]any{"prompts": s.promptList()}, nil
+		return map[string]any{"prompts": list}, nil
 
 	case "prompts/get":
 		var p struct {
@@ -196,6 +197,10 @@ func (s *Server) dispatch(req request, policy Policy) (any, *rpcError) {
 			if err := json.Unmarshal(req.Params, &p); err != nil {
 				return nil, &rpcError{Code: codeInvalidParams, Message: "bad params: " + err.Error()}
 			}
+		}
+		// Agent ids cannot contain "_", so the two kinds never collide.
+		if w := workflowPrompt(policy, p.Name, p.Arguments); w != nil {
+			return w, nil
 		}
 		if !policy.AllowsTool("agent_load") {
 			return nil, &rpcError{Code: codeInvalidParams, Message: "agents are turned off in Devtil's MCP settings"}
@@ -289,7 +294,14 @@ Knowledge: okf_* tools read and write an Open Knowledge Format bundle
 (markdown + YAML frontmatter, linked into a graph). Record durable findings
 there — a table's meaning, a topic's schema, a runbook — so later sessions
 can look them up instead of rediscovering them. Every document needs a
-"type"; link related concepts with ordinary markdown links.`
+"type"; link related concepts with ordinary markdown links.
+
+Code: code_* tools answer from a graph of the developer's repositories, kept
+per git branch. Before planning a change, call code_overview with workspace
+set to your working directory, then code_search, code_impact and
+code_references to see what is involved and what it could break. Every answer
+names the branch and commit it is about — check it is the one you are working
+on. Before committing, code_review_guide lists what to double-check.`
 
 func (s *Server) write(v any) {
 	s.mu.Lock()

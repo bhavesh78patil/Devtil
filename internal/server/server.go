@@ -109,6 +109,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/agents/{slug}/memory", s.agentMemoryWrite)
 	mux.HandleFunc("DELETE /api/agents/{slug}/memory", s.agentMemoryDelete)
 
+	s.codeRoutes(mux)
+
 	mux.HandleFunc("GET /api/server/settings", s.getServerSettings)
 	mux.HandleFunc("PUT /api/server/settings", s.putServerSettings)
 

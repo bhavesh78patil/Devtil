@@ -91,8 +91,13 @@ func TestAgentPrompts(t *testing.T) {
 	c := newClient(t, Options{OKFDir: dir})
 
 	list := c.send("prompts/list", nil)["result"].(map[string]any)["prompts"].([]any)
-	if len(list) != 1 || list[0].(map[string]any)["name"] != "reviewer" {
+	// agents first, then the built-in workflows
+	if len(list) != 1+len(workflows) || list[0].(map[string]any)["name"] != "reviewer" {
 		t.Fatalf("expected the reviewer prompt, got %v", list)
+	}
+	own := newClient(t, Options{OKFDir: dir, Agent: "reviewer"})
+	if l := own.send("prompts/list", nil)["result"].(map[string]any)["prompts"].([]any); len(l) != 1 {
+		t.Errorf("an agent without the code tools should offer only itself, got %v", l)
 	}
 	got := c.send("prompts/get", map[string]any{"name": "reviewer", "arguments": map[string]any{"task": "review PR 12"}})
 	res := got["result"].(map[string]any)
