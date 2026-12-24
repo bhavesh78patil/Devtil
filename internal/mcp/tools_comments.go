@@ -16,6 +16,9 @@ import (
 // commentAuthor names who is commenting: the endpoint's own agent, which
 // cannot pose as another, or on the main endpoint the agent that was named.
 func (s *Server) commentAuthor(a Args) string {
+	if s.run != nil && s.agent == "" {
+		return s.run.Name
+	}
 	slug := s.agent
 	if slug == "" {
 		slug = strings.TrimSpace(a.Str("agent"))
@@ -130,6 +133,9 @@ func (s *Server) registerCodeComments() {
 			cs, w, _, err := s.codeWorkspace(a)
 			if err != nil {
 				return nil, err
+			}
+			if s.run != nil && s.run.Note != "" {
+				note += " (" + s.run.Note + ")"
 			}
 			if err := cs.SetComment(w, a.StrSlice("ids"), codegraph.CommentResolved, note, s.commentAuthor(a)); err != nil {
 				return nil, err

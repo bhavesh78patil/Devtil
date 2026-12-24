@@ -10,15 +10,17 @@ import (
 
 // agentBundle creates a bundle holding one agent, the way the Agents space
 // saves it, and returns the bundle directory.
-func agentBundle(t *testing.T, a agents.Agent) string {
+func agentBundle(t *testing.T, list ...agents.Agent) string {
 	t.Helper()
 	dir := t.TempDir()
 	b, err := okf.Open(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := agents.Save(b, a, "test"); err != nil {
-		t.Fatal(err)
+	for _, a := range list {
+		if _, err := agents.Save(b, a, "test"); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return dir
 }

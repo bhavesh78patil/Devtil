@@ -18,8 +18,10 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime"
+	"syscall"
 
 	"github.com/bhavesh78patil/devtil/internal/agents"
 	"github.com/bhavesh78patil/devtil/internal/logging"
@@ -83,6 +85,17 @@ func main() {
 	}
 	srv := server.New(st, web, filepath.Join(dir, "knowledge"))
 	srv.SetListening(dir, bound)
+	srv.Schedule()
+
+	// Closing Devtil also stops the coding CLIs its workflows started.
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		<-stop
+		signal.Stop(stop) // a second Ctrl+C ends it at once
+		srv.Close()
+		os.Exit(0)
+	}()
 	log.Fatal(http.Serve(ln, srv.Handler()))
 }
 

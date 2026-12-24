@@ -97,7 +97,7 @@ func (s *Server) Handler() http.Handler {
 		// DNS-rebinding protection, which the spec requires for a local
 		// server: a page on the internet must not be able to drive the
 		// developer's tools just because their browser can reach localhost.
-		if !originAllowed(r.Header.Get("Origin")) {
+		if !OriginAllowed(r.Header.Get("Origin")) {
 			http.Error(w, "forbidden origin", http.StatusForbidden)
 			logging.Logf("mcp/http: rejected request from origin %q", r.Header.Get("Origin"))
 			return
@@ -284,10 +284,10 @@ func writeRPCError(w http.ResponseWriter, status int, id json.RawMessage, code i
 	_ = json.NewEncoder(w).Encode(errorResponse(id, code, msg))
 }
 
-// originAllowed accepts requests with no Origin (ordinary MCP clients and
+// OriginAllowed accepts requests with no Origin (ordinary MCP clients and
 // curl send none) and browser requests that came from this machine. Anything
 // else is a cross-site attempt at the developer's tools.
-func originAllowed(origin string) bool {
+func OriginAllowed(origin string) bool {
 	if strings.TrimSpace(origin) == "" {
 		return true
 	}

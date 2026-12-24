@@ -106,6 +106,13 @@ var Groups = []Group{
 		DefaultOff: true,
 	},
 	{
+		ID: "flows", Label: "Workflows",
+		Desc: "List the workflows you made in the Agents space, start one and read its result. Starting one runs coding CLIs on your machine and uses your plan or credits, so it is off unless you turn it on. " +
+			"Workflows cannot be created or changed over MCP, and an agent inside a workflow cannot start another.",
+		Tools:      []string{"flow_list", "flow_run", "flow_status"},
+		DefaultOff: true,
+	},
+	{
 		ID: "knowledge", Label: "Knowledge bundle (OKF)",
 		Desc:  "Read and write the knowledge graph. This is what lets an agent remember across sessions.",
 		Tools: []string{"okf_search", "okf_read", "okf_write", "okf_delete", "okf_graph", "okf_neighbors", "okf_log", "okf_validate"},
@@ -253,7 +260,7 @@ func (p Policy) allowsToolGlobally(name string) bool {
 
 // adminGroup reports whether a group is reserved for the main endpoint: its
 // tools widen what agents can reach, so no agent may be given them.
-func adminGroup(id string) bool { return id == "agent_admin" || id == "code_admin" }
+func adminGroup(id string) bool { return id == "agent_admin" || id == "code_admin" || id == "flows" }
 
 // groupDefaultOff lists the groups that need an explicit opt-in.
 var groupDefaultOff = func() map[string]bool {
@@ -348,6 +355,10 @@ func scopeFor(a *agents.Agent) *agentScope {
 // to that agent. An agent that has been deleted gets nothing at all.
 func (s *Server) loadPolicy() Policy {
 	p := s.loadGlobalPolicy()
+	if s.run != nil {
+		p.scope = s.runScope()
+		return p
+	}
 	if s.agent == "" {
 		return p
 	}
@@ -433,3 +444,6 @@ func (s *Server) ConnectionsForUI() []map[string]any {
 	})
 	return out
 }
+
+// Enabled reports whether the developer has the MCP server switched on.
+func (s *Server) Enabled() bool { return s.loadGlobalPolicy().IsEnabled() }

@@ -29,6 +29,14 @@ func (s *Server) codeWorkspace(a Args) (*codegraph.Store, codegraph.Workspace, s
 	if err != nil {
 		return nil, codegraph.Workspace{}, "", err
 	}
+	if s.run != nil { // whatever it asks for, a step works on its own branch
+		w, _, err := cs.Find(s.run.Workspace)
+		branch := s.run.Branch
+		if branch == "HEAD" {
+			branch = ""
+		}
+		return cs, w, branch, err
+	}
 	w, branch, err := cs.Find(a.Str("workspace"))
 	if errors.Is(err, codegraph.ErrNoWorkspace) && a.policy.AllowsTool("code_workspace_add") {
 		err = errors.New("no code workspace has been added yet — add this project with code_workspace_add")
@@ -66,6 +74,13 @@ func (s *Server) registerCode() {
 			list, err := cs.Workspaces()
 			if err != nil {
 				return nil, err
+			}
+			if s.run != nil {
+				w, _, err := cs.Find(s.run.Workspace)
+				if err != nil {
+					return nil, err
+				}
+				list = []codegraph.Workspace{w}
 			}
 			if len(list) == 0 {
 				return nil, codegraph.ErrNoWorkspace

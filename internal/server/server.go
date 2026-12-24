@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,6 +21,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/bhavesh78patil/devtil/internal/clients"
+	"github.com/bhavesh78patil/devtil/internal/flows"
 	"github.com/bhavesh78patil/devtil/internal/kube"
 	"github.com/bhavesh78patil/devtil/internal/logging"
 	"github.com/bhavesh78patil/devtil/internal/mcp"
@@ -44,12 +46,36 @@ type Server struct {
 	// dataDir and port back the server settings (the sticky port).
 	dataDir string
 	port    int
+	// flows runs workflows; nil if its files could not be read.
+	flows    *flows.Engine
+	flowsErr error
+	runEPs   runEndpoints
 }
 
 func New(st *store.Store, web fs.FS, okfDir string) *Server {
-	return &Server{
-		store: st, web: web, okfDir: okfDir,
-		mcp: mcp.NewHTTPServer(mcp.Options{Store: st, OKFDir: okfDir}),
+	s := &Server{store: st, web: web, okfDir: okfDir}
+	s.flows, s.flowsErr = flows.New(filepath.Join(filepath.Dir(st.Path()), "flows"), s.code(), s.bundle, s.openRunEndpoint)
+	opt := mcp.Options{Store: st, OKFDir: okfDir}
+	if s.flowsErr != nil {
+		logging.Logf("flows: %v", s.flowsErr)
+	} else {
+		opt.Flows = flowRunner{s.flows}
+	}
+	s.mcp = mcp.NewHTTPServer(opt)
+	return s
+}
+
+// Schedule starts the workflow triggers.
+func (s *Server) Schedule() {
+	if s.flows != nil {
+		s.flows.Schedule()
+	}
+}
+
+// Close stops running workflows and the programs they started.
+func (s *Server) Close() {
+	if s.flows != nil {
+		s.flows.Stop()
 	}
 }
 
@@ -89,6 +115,7 @@ func (s *Server) Handler() http.Handler {
 		mux.Handle("/mcp", s.mcp.Handler())
 		mux.Handle("/mcp/", s.mcp.Handler())
 		mux.HandleFunc("/mcp/agents/", s.agentMCP)
+		mux.HandleFunc("/mcp/runs/", s.runMCP)
 		mux.HandleFunc("GET /api/mcp/info", s.mcpInfo)
 	}
 
@@ -110,6 +137,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/agents/{slug}/memory", s.agentMemoryDelete)
 
 	s.codeRoutes(mux)
+	s.flowRoutes(mux)
 
 	mux.HandleFunc("GET /api/server/settings", s.getServerSettings)
 	mux.HandleFunc("PUT /api/server/settings", s.putServerSettings)
@@ -118,7 +146,27 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/logs/client", s.clientLog)
 
 	mux.Handle("/", http.FileServer(http.FS(s.web)))
-	return logRequests(mux)
+	return logRequests(localOnly(mux))
+}
+
+// localOnly refuses requests that a web page made: one from another site, or
+// one from a site whose name was pointed at this machine. The API can run
+// commands, and a browser would otherwise deliver such a request for any page
+// the developer happens to have open.
+func localOnly(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host := r.Host
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			host = h
+		}
+		host = strings.Trim(host, "[]")
+		ip := net.ParseIP(host)
+		if (host != "localhost" && (ip == nil || !ip.IsLoopback())) || !mcp.OriginAllowed(r.Header.Get("Origin")) {
+			writeError(w, http.StatusForbidden, errString("Devtil only answers to this computer"))
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // statusRecorder captures the response code for the request log.

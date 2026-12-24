@@ -1,0 +1,581 @@
+/* Workflows: agents run by the coding CLIs on this machine, one after another
+ * or side by side, by hand, on a schedule or when a pull request changes.
+ *
+ * Lives inside the Agents space. The engine is in Go (internal/flows); this is
+ * the editor, the run viewer and the settings for the CLIs.
+ */
+"use strict";
+
+window.DevtilFlows = (() => {
+  const { el, api, confirmDialog, promptDialog, copyText, setStatus } = Devtil;
+
+  const READ = "code-reviewer", SEC = "security-reviewer", ARC = "architecture-reviewer", TST = "test-reviewer", PRF = "performance-reliability-reviewer", FIX = "review-fixer";
+  const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  const summary = (after) => ({
+    id: "summary", name: "Verdict", after, access: "read", always: true,
+    task: `Combine the results of the earlier steps into one verdict.
+
+- Start with one sentence: ready to merge or not, and why.
+- List the must-fix findings with path:line. Merge duplicates and drop anything the changes clearly disprove.
+- One line per reviewer. Name any that failed or could not check something.
+
+Do not add findings of your own, and do not file comments.`,
+  });
+  const review = (id, name, agent) => ({ id, name, agent, access: "read", diff: true });
+
+  // Ready to use. "agents" are added from the review team if they are missing.
+  const TEMPLATES = [
+    {
+      key: "pr", name: "Review new pull requests", trigger: { kind: "pr", every: 10 },
+      description: "Checks GitHub every 10 minutes. When a pull request is opened or gets new commits, two reviewers read it and a third step gives the verdict.",
+      agents: [READ, SEC], steps: [review("code", "Code review", READ), review("security", "Security review", SEC), summary(["code", "security"])],
+    },
+    {
+      key: "team", name: "Full branch review", trigger: { kind: "manual" },
+      description: "The whole review team looks at the branch you are on, side by side, then one verdict.",
+      agents: [READ, SEC, ARC, TST, PRF],
+      steps: [review("code", "Code review", READ), review("security", "Security review", SEC), review("architecture", "Architecture review", ARC),
+        review("tests", "Test review", TST), review("performance", "Performance review", PRF), summary(["code", "security", "architecture", "tests", "performance"])],
+    },
+    {
+      key: "fix", name: "Review, then fix", trigger: { kind: "manual" },
+      description: "Reviews the branch, waits for your go-ahead, then fixes the open comments on a new branch and reviews the fix.",
+      agents: [READ, FIX],
+      steps: [review("review", "Review", READ),
+        { id: "fix", name: "Fix the comments", agent: FIX, access: "edit", after: ["review"], approve: true, ifOpen: true, commands: [] },
+        { ...review("check", "Check the fix", READ), after: ["fix"], task: "Review the fix that the earlier step made. Say whether it solves what it was meant to, and whether it broke anything." }],
+    },
+    {
+      key: "build", name: "Plan, build, review", trigger: { kind: "manual" }, asks: true,
+      description: "You say what you want. One step plans it from the code graph, you approve the plan, another builds it on a new branch, a third reviews it.",
+      agents: [READ],
+      steps: [
+        { id: "plan", name: "Plan", access: "read", task: `Plan the change the developer asked for. Do not write the code.
+
+- Find the code involved with code_overview and code_search, read it, and size the change with code_impact and code_references.
+- Give the approach and the alternative you rejected, the files to change in order, the callers affected, the tests to add, and open questions.` },
+        { id: "build", name: "Build", access: "edit", after: ["plan"], approve: true, commands: [], timeout: 45, task: "Carry out the plan from the earlier step. Keep to its scope, follow the style of the code around it, and add the tests it names. Finish with what you changed and what you could not check." },
+        { ...review("review", "Review", READ), after: ["build"] }],
+    },
+    {
+      key: "daily", name: "Morning health check", trigger: { kind: "daily", at: "08:40", days: [1, 2, 3, 4, 5] },
+      description: "Every weekday morning, reads the code as it is and reports the few things most worth your time.",
+      agents: [ARC, TST],
+      steps: [
+        { id: "design", name: "Design", agent: ARC, access: "read", task: "There is no change to review. Look at the codebase as it is and name the three design problems that cost the most, each with its concrete cost and the smallest step that improves it. File a comment for each. Skip what was already raised." },
+        { id: "tests", name: "Tests", agent: TST, access: "read", task: "There is no change to review. Find the three most important behaviours that no test protects: what loses data, money or access if it breaks. File a comment for each. Skip what was already raised." },
+        { id: "digest", name: "Digest", after: ["design", "tests"], access: "read", always: true, task: "Write a short morning note from the earlier results: what is new, what matters most, and one suggestion for today. If nothing is new, say only that. File no comments." }],
+    },
+  ];
+
+  let ctx = null;        // { space, save, rerender, agents, ensureTeam }
+  let data = null;       // /api/flows
+  let clis = null;
+  let spaces = null;     // code workspaces
+  let error = "";
+  let tab = "flows";
+  let draft = null;      // workflow being edited
+  let runId = "";
+  let runData = null;
+  let openLog = {};      // step id -> shown
+  let memories = null;
+  let timer = null;
+  let root = null;
+
+  const busy = (r) => ["running", "waiting", "pending"].includes(r.status);
+  const live = () => (data ? data.runs.filter(busy).length : 0);
+
+  function init(c) { ctx = c; }
+
+  async function load() {
+    try {
+      const [f, w] = await Promise.all([api("GET", "/api/flows"), api("GET", "/api/code/workspaces")]);
+      data = f; spaces = w.workspaces || []; error = "";
+    } catch (e) { error = e.message; }
+  }
+  async function loadCLIs() {
+    try { clis = (await api("GET", "/api/clis")).clis; } catch (e) { error = e.message; clis = []; }
+  }
+
+  async function show(node) {
+    root = node;
+    if (!data) root.replaceChildren(el("div", { class: "set-loading", text: "Loading workflows…" }));
+    await Promise.all([load(), clis ? null : loadCLIs()]);
+    draw();
+  }
+
+  function hide() { clearTimeout(timer); root = null; }
+
+  // Redraws while something runs, unless the developer is in the editor.
+  function watch() {
+    clearTimeout(timer);
+    if (!root) return;
+    const following = runId && runData && busy(runData.run);
+    if (!following && !live() && tab !== "flows" && tab !== "runs") return;
+    timer = setTimeout(async () => {
+      if (!root || !root.isConnected) return;
+      if (draft || (document.activeElement && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName) && root.contains(document.activeElement))) return watch();
+      if (tab === "clis" || tab === "memory") return watch();
+      await load();
+      if (runId) await loadRun();
+      if (root && !draft) draw();
+    }, following || live() ? 2500 : 20000);
+  }
+
+  function draw() {
+    if (!root || !root.isConnected) return;
+    const top = root.querySelector(".fl-body")?.scrollTop || 0;
+    if (error && !data) { root.replaceChildren(el("div", { class: "set-error", text: error })); return; }
+    const body = el("div", { class: "fl-body" }, draft ? editor() : runId ? runView() : tab === "runs" ? runsView() : tab === "clis" ? cliView() : tab === "memory" ? memoryView() : flowsView());
+    root.replaceChildren(el("div", { class: "fl" }, [head(), draft || runId ? null : tabs(), body]));
+    body.scrollTop = top;
+    watch();
+  }
+
+  function go(next) { tab = next; draft = null; runId = ""; runData = null; if (next === "memory") memories = null; draw(); }
+
+  function head() {
+    const paused = data.settings.paused;
+    return el("div", { class: "tool-head" }, [
+      el("span", { class: "glyph cat-infra lg", text: "WF", "aria-hidden": "true" }),
+      el("div", { class: "tool-head-text" }, [
+        el("div", { class: "tool-head-title" }, [el("h1", { text: "Workflows" }), el("span", { class: "eyebrow", text: "Agents · run by your CLIs" })]),
+        el("div", { class: "tool-head-desc", text: "Devtil starts the coding CLIs you already have and lets agents work in steps: by hand, on a schedule, or when a pull request changes." }),
+      ]),
+      el("div", { class: "tool-head-meta" }, [
+        live() ? el("span", { class: "chip ok", text: `${live()} running` }) : null,
+        paused ? el("span", { class: "chip", text: "Schedules paused" }) : null,
+        el("button", { class: "btn", text: paused ? "Resume schedules" : "Pause schedules", onclick: async () => { await saveSettings({ ...data.settings, paused: !paused }); } }),
+        el("button", { class: "btn primary", text: "+ New workflow", onclick: () => edit(null) }),
+      ]),
+    ]);
+  }
+
+  function tabs() {
+    return el("div", { class: "subtabs" }, [["flows", "Workflows"], ["runs", "Runs"], ["clis", "CLIs"], ["memory", "Team memory"]].map(([id, label]) =>
+      el("button", { class: tab === id ? "active" : "", text: label, onclick: () => go(id) })));
+  }
+
+  // ---- workflows ----
+
+  function when(f) {
+    const t = f.trigger, every = (m) => (m % 1440 === 0 ? (m === 1440 ? "day" : `${m / 1440} days`) : m % 60 === 0 ? (m === 60 ? "hour" : `${m / 60} hours`) : `${m} minutes`);
+    if (t.kind === "interval") return `Every ${every(t.every)}`;
+    if (t.kind === "daily") return `${!t.days || !t.days.length || t.days.length === 7 ? "Every day" : t.days.length === 5 && !t.days.includes(0) && !t.days.includes(6) ? "Weekdays" : t.days.map((d) => DAYS[d]).join(", ")} at ${t.at}`;
+    if (t.kind === "pr") return `New commits on pull requests${t.base ? " into " + t.base : ""}, checked every ${every(t.every)}`;
+    return "Started by hand";
+  }
+
+  function flowsView() {
+    const found = (clis || []).filter((c) => c.found);
+    const out = [];
+    if (clis && !found.length) out.push(el("div", { class: "ag-tip" }, [
+      el("p", { text: "No coding CLI was found on this computer. Install one, such as Claude Code or Codex, and sign in to it once. If you have one already, give its path under CLIs." }),
+      el("button", { class: "btn", text: "Open CLIs", onclick: () => go("clis") })]));
+    if (!spaces.length) out.push(el("div", { class: "ag-tip" }, [el("p", { text: "Workflows work on projects from the Code Graph. Open the Code Graph tool under Workspaces and add your project first." })]));
+    if (data.flows.length) out.push(el("section", { class: "home-section" }, [
+      el("div", { class: "home-section-head" }, [el("span", { class: "eyebrow", text: "Your workflows" }), data.scheduler ? null : el("span", { class: "chip", text: "Another Devtil window keeps the schedule" })]),
+      el("div", { class: "fl-list" }, data.flows.map(flowCard))]));
+    out.push(el("section", { class: "home-section" }, [
+      el("div", { class: "home-section-head" }, [el("span", { class: "eyebrow quiet", text: "Ready-made" })]),
+      el("div", { class: "ag-cards" }, TEMPLATES.map((t) => el("button", { class: "picker-card ag-card", title: t.description, onclick: () => fromTemplate(t) }, [
+        el("span", { class: "pc-text" }, [
+          el("span", { class: "pc-name", text: t.name }), el("span", { class: "fl-desc", text: t.description }),
+          el("span", { class: "ag-card-meta", text: when(t) })])]))),
+    ]));
+    return out;
+  }
+
+  function flowCard(f) {
+    const t = data.timing[f.id] || {}, status = el("div", { class: "status-line" });
+    const last = data.runs.find((r) => r.flowId === f.id);
+    if (t.error) setStatus(status, t.error, "err");
+    const auto = f.trigger.kind !== "manual";
+    const toggle = el("input", { type: "checkbox", "aria-label": "Runs by itself" });
+    toggle.checked = f.enabled;
+    toggle.addEventListener("change", async () => {
+      try { await api("PUT", "/api/flows/" + f.id, { ...f, enabled: toggle.checked }); await load(); draw(); } catch (e) { toggle.checked = !toggle.checked; setStatus(status, e.message, "err"); }
+    });
+    return el("div", { class: "fl-card" }, [
+      el("div", { class: "toolbar" }, [
+        el("span", { class: "fl-name", text: f.name }),
+        last ? el("button", { class: `btn xs fl-st ${last.status}`, text: last.status, title: "Open the last run", onclick: () => openRun(last.id) }) : null,
+        el("span", { class: "spacer" }),
+        auto ? el("label", { class: "set-tool" }, [toggle, f.enabled ? "On" : "Off"]) : null,
+        el("button", { class: "btn", text: "Edit", onclick: () => edit(f) }),
+        el("button", { class: "btn primary", text: "▶ Run", onclick: () => runDialog(f, status) }),
+      ]),
+      f.description ? el("div", { class: "fl-desc", text: f.description }) : null,
+      el("div", { class: "fl-chain" }, chain(f.steps)),
+      el("div", { class: "ag-card-meta", text: [f.workspace, when(f), f.enabled && t.next ? "next " + clock(t.next) : "", auto && f.enabled ? `${t.today || 0} of ${f.maxPerDay} today` : ""].filter(Boolean).join(" · ") }),
+      status,
+    ]);
+  }
+
+  // Steps grouped by how early they can start.
+  function levels(steps) {
+    const by = Object.fromEntries(steps.map((s) => [s.id, s])), memo = {};
+    const depth = (id, seen) => memo[id] ??= seen.has(id) || !by[id] ? 0 : Math.max(0, ...(by[id].after || []).map((d) => 1 + depth(d, new Set([...seen, id]))));
+    const out = [];
+    for (const s of steps) (out[depth(s.id, new Set())] ||= []).push(s);
+    return out.filter(Boolean);
+  }
+  function chain(steps, extra = () => ({})) {
+    const out = [];
+    levels(steps).forEach((l, i) => {
+      if (i) out.push(el("span", { class: "fl-arrow", text: "→", "aria-hidden": "true" }));
+      out.push(el("span", { class: "fl-level" }, l.map((s) => {
+        const x = extra(s);
+        return el(x.onclick ? "button" : "span", { class: "fl-node " + (x.cls || ""), title: x.title || "", ...(x.onclick ? { onclick: x.onclick } : {}) }, [s.approve ? "✋ " : "", s.name || s.id, s.access === "edit" ? el("em", { text: "edits" }) : ""]);
+      })));
+    });
+    return out;
+  }
+
+  const clock = (iso) => {
+    const d = new Date(iso), today = d.toDateString() === new Date().toDateString();
+    return d.toLocaleString([], today ? { hour: "2-digit", minute: "2-digit" } : { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  };
+  const took = (a, b) => {
+    if (!a) return "";
+    const s = Math.max(0, Math.round((new Date(b || Date.now()) - new Date(a)) / 1000));
+    return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`;
+  };
+
+  async function fromTemplate(t) {
+    try { await ctx.ensureTeam(t.agents); } catch (e) { error = e.message; }
+    edit({ name: t.name, description: t.description, trigger: { ...t.trigger }, enabled: false, steps: structuredClone(t.steps) });
+  }
+
+  function dialog(title, children, ok, onOk) {
+    return new Promise((resolve) => {
+      const status = el("div", { class: "status-line" });
+      const close = (v) => { overlay.remove(); document.removeEventListener("keydown", esc); resolve(v); };
+      const esc = (e) => { if (e.key === "Escape") close(null); };
+      const go = el("button", { class: "btn primary", text: ok, onclick: async () => {
+        go.disabled = true;
+        try { close(await onOk()); } catch (e) { go.disabled = false; setStatus(status, e.message, "err"); }
+      } });
+      const overlay = el("div", { class: "json-modal-overlay" }, [el("div", { class: "app-dialog fl-dialog" }, [
+        el("div", { class: "app-dialog-msg", text: title }), ...children, status,
+        el("div", { class: "app-dialog-actions" }, [el("button", { class: "btn", text: "Cancel", onclick: () => close(null) }), go])])]);
+      document.addEventListener("keydown", esc);
+      document.body.append(overlay);
+      overlay.querySelector("textarea, input, select")?.focus();
+    });
+  }
+
+  async function runDialog(f, status) {
+    const input = el("textarea", { class: "fl-task", rows: "3", placeholder: "Anything this run should know or do (optional)" });
+    const branch = el("input", { type: "text", placeholder: f.branch || "What is checked out", spellcheck: "false" });
+    const pr = el("select", {}, [el("option", { value: "0", text: "No, a branch" })]);
+    const note = el("div", { class: "set-note" });
+    const load = el("button", { class: "btn", text: "Find pull requests", onclick: async () => {
+      load.disabled = true; note.textContent = "Asking GitHub…";
+      try {
+        const { prs } = await api("GET", `/api/flows/${f.id}/prs`);
+        for (const p of prs) pr.append(el("option", { value: String(p.number), text: `#${p.number} ${p.title}${p.isCrossRepository ? " (from a fork)" : ""}` }));
+        note.textContent = prs.length ? `${prs.length} open` : "None are open.";
+      } catch (e) { note.textContent = e.message; load.disabled = false; }
+    } });
+    const run = await dialog(`Run "${f.name}"`, [
+      field("What do you want?", "", input),
+      field("Branch", "", branch),
+      field("Pull request", "", el("div", { class: "ag-row" }, [pr, load])), note,
+    ], "Run", () => api("POST", `/api/flows/${f.id}/run`, { input: input.value, branch: branch.value.trim(), pr: Number(pr.value) }));
+    if (run) openRun(run.id);
+  }
+
+  // ---- editor ----
+
+  const field = (label, help, control) => el("label", { class: "ag-field" }, [el("span", { class: "set-row-label", text: label }), control, help ? el("span", { class: "set-row-help", text: help }) : null]);
+  const select = (options, value, on) => {
+    const s = el("select", {}, options.map(([v, text]) => el("option", { value: v, text })));
+    s.value = value ?? "";
+    s.addEventListener("change", () => on(s.value));
+    return s;
+  };
+  const text = (value, on, attrs = {}) => {
+    const i = el("input", { type: "text", spellcheck: "false", ...attrs });
+    i.value = value ?? "";
+    i.addEventListener("input", () => on(i.value));
+    return i;
+  };
+  const check = (label, value, on, help) => {
+    const c = el("input", { type: "checkbox" });
+    c.checked = !!value;
+    c.addEventListener("change", () => on(c.checked));
+    return el("label", { class: "set-tool", title: help || "" }, [c, label]);
+  };
+
+  function edit(f) {
+    draft = f ? structuredClone(f) : { name: "", trigger: { kind: "manual" }, steps: [{ id: "step-1", name: "Step 1", access: "read", task: "", diff: true }] };
+    draft.workspace ||= spaces[0]?.id || "";
+    draft.trigger ||= { kind: "manual" };
+    runId = "";
+    draw();
+  }
+
+  const cliOptions = (first) => [["", first], ...(clis || []).map((c) => [c.id, c.name + (c.found ? "" : " (not found)")])];
+
+  let repos = {};        // workspace id -> repositories
+  async function loadRepos(ws) {
+    if (!ws || repos[ws]) return;
+    repos[ws] = [];
+    try { repos[ws] = (await api("GET", "/api/code/workspaces/" + encodeURIComponent(ws))).repos || []; } catch (e) { return; }
+    if (repos[ws].length > 1 && draft && draft.workspace === ws) draw();
+  }
+
+  function editor() {
+    const f = draft, t = f.trigger, status = el("div", { class: "status-line" });
+    loadRepos(f.workspace);
+    const kinds = [["manual", "When I start it"], ["pr", "When a pull request is opened or changes"], ["daily", "At a time of day"], ["interval", "Every so often"]];
+    const trig = [field("When", "", select(kinds, t.kind, (v) => {
+      f.trigger = v === "daily" ? { kind: v, at: "08:40", days: [1, 2, 3, 4, 5] } : v === "manual" ? { kind: v } : { kind: v, every: v === "pr" ? 10 : 60 };
+      draw();
+    }))];
+    if (t.kind === "daily") trig.push(field("Time", "", text(t.at, (v) => { t.at = v; }, { type: "time" })),
+      el("div", { class: "toolbar" }, DAYS.map((d, i) => check(d, (t.days || []).includes(i), (on) => { t.days = on ? [...new Set([...(t.days || []), i])].sort() : (t.days || []).filter((x) => x !== i); }))));
+    if (t.kind === "interval" || t.kind === "pr") trig.push(field("Minutes between checks", "5 at least", text(t.every, (v) => { t.every = Number(v) || 0; }, { type: "number", min: "5" })));
+    if (t.kind === "pr") trig.push(field("Only into this branch", "", text(t.base, (v) => { t.base = v.trim(); }, { placeholder: "Any" })),
+      check("Also drafts", t.drafts, (v) => { t.drafts = v; }),
+      check("Also from forks", t.forks, (v) => { t.forks = v; }),
+      el("div", { class: "set-note", text: "Uses GitHub's gh command with your sign-in. Pull requests that are open already are left alone until they get new commits. Anyone can open one from a fork, so leave that off for public repositories unless you need it." }),
+      check("Post the result on the pull request", f.postToPR, (v) => { f.postToPR = v; }),
+      el("div", { class: "set-note", text: "Off, everything stays in Devtil. On, one comment is posted in your name for every run." }));
+    if (t.kind !== "manual") trig.push(field("At most, per day", "Automatic runs only", text(f.maxPerDay || 20, (v) => { f.maxPerDay = Number(v) || 0; }, { type: "number", min: "1" })),
+      check("Turn it on now", f.enabled, (v) => { f.enabled = v; }),
+      el("div", { class: "set-note", text: "It runs while Devtil is open. A time missed while it was closed or the computer slept is made up for once." }));
+
+    const list = repos[f.workspace] || [];
+    const save = async () => {
+      try {
+        const { id, ...body } = f;
+        await api(id ? "PUT" : "POST", id ? "/api/flows/" + id : "/api/flows", body);
+        draft = null; tab = "flows";
+        await load(); draw();
+      } catch (e) { setStatus(status, e.message, "err"); }
+    };
+    return [
+      el("div", { class: "toolbar fl-bar" }, [
+        el("button", { class: "btn", text: "← Back", onclick: () => { draft = null; draw(); } }),
+        el("span", { class: "fl-name", text: f.id ? "Edit workflow" : "New workflow" }), el("span", { class: "spacer" }),
+        f.id ? el("button", { class: "btn danger", text: "Delete", onclick: async () => {
+          if (!(await confirmDialog(`Delete the workflow "${f.name}"? Its past runs stay.`, { okLabel: "Delete", danger: true }))) return;
+          try { await api("DELETE", "/api/flows/" + f.id); draft = null; await load(); draw(); } catch (e) { setStatus(status, e.message, "err"); }
+        } }) : null,
+        el("button", { class: "btn primary fl-save", text: f.id ? "Save" : "Create workflow", onclick: save })]),
+      status,
+      el("div", { class: "fl-edit" }, [
+        el("div", { class: "ag-col" }, [
+          field("Name", "", text(f.name, (v) => { f.name = v; }, { placeholder: "e.g. Review new pull requests" })),
+          field("Description", "", text(f.description, (v) => { f.description = v; })),
+          field("Project", spaces.length ? "" : "Add one in the Code Graph tool first.", select(spaces.map((w) => [w.id, w.name]), f.workspace, (v) => { f.workspace = v; f.repo = ""; draw(); })),
+          list.length > 1 ? field("Repository", "", select(list.map((r) => [r.path, r.repo]), f.repo || list[0].path, (v) => { f.repo = v; })) : null,
+          t.kind === "pr" ? null : field("Branch", "", text(f.branch, (v) => { f.branch = v.trim(); }, { placeholder: "What is checked out" })),
+          field("CLI", "Each step can use a different one.", select(cliOptions("The first one installed"), f.cli, (v) => { f.cli = v; draw(); })),
+          ...trig,
+        ]),
+        el("div", { class: "ag-col" }, [
+          el("span", { class: "eyebrow", text: "Steps" }),
+          el("div", { class: "fl-chain" }, chain(f.steps)),
+          ...f.steps.map((s, i) => stepCard(f, s, i)),
+          el("button", { class: "btn", text: "+ Add step", onclick: () => {
+            let n = f.steps.length + 1;
+            while (f.steps.some((s) => s.id === "step-" + n)) n++;
+            f.steps.push({ id: "step-" + n, name: "Step " + n, access: "read", task: "", after: f.steps.length ? [f.steps[f.steps.length - 1].id] : [] });
+            draw();
+          } }),
+        ]),
+      ]),
+    ];
+  }
+
+  function stepCard(f, s, i) {
+    const cli = (clis || []).find((c) => c.id === (s.cli || f.cli));
+    const task = el("textarea", { class: "fl-task", rows: "4", placeholder: s.agent ? "What to do in this step. Empty: what its instructions say." : "What to do in this step" });
+    task.value = s.task || "";
+    task.addEventListener("input", () => { s.task = task.value; });
+    const others = f.steps.filter((x) => x !== s);
+    return el("div", { class: "fl-card" }, [
+      el("div", { class: "toolbar" }, [
+        text(s.name, (v) => { s.name = v; }, { "aria-label": "Step name", class: "fl-step-name" }), el("span", { class: "spacer" }),
+        f.steps.length > 1 ? el("button", { class: "btn xs", text: "Remove", onclick: () => {
+          f.steps.splice(i, 1);
+          for (const x of f.steps) x.after = (x.after || []).filter((d) => d !== s.id);
+          draw();
+        } }) : null]),
+      el("div", { class: "fl-fields" }, [
+        field("Agent", "", select([["", "None, just the task"], ...ctx.agents().map((a) => [a.slug, a.name])], s.agent, (v) => { s.agent = v; draw(); })),
+        field("CLI", "", select(cliOptions("The workflow's"), s.cli, (v) => { s.cli = v; draw(); })),
+        field("Model", "", text(s.model, (v) => { s.model = v.trim(); }, { placeholder: "The CLI's default" })),
+        field("Minutes at most", "", text(s.timeout || 20, (v) => { s.timeout = Number(v) || 0; }, { type: "number", min: "1" })),
+      ]),
+      task,
+      others.length ? el("div", { class: "toolbar" }, [el("span", { class: "set-row-help", text: "Starts after:" }), ...others.map((o) =>
+        check(o.name || o.id, (s.after || []).includes(o.id), (on) => { s.after = on ? [...(s.after || []), o.id] : (s.after || []).filter((d) => d !== o.id); draw(); }))]) : null,
+      el("div", { class: "toolbar" }, [
+        check("May edit files", s.access === "edit", (v) => { s.access = v ? "edit" : "read"; if (!v) s.commands = []; draw(); }, "Works on a copy of the repository, on a new branch. Never pushed."),
+        check("Give it the changes", s.diff, (v) => { s.diff = v; }, "Adds the branch's diff to the prompt"),
+        check("Ask me first", s.approve, (v) => { s.approve = v; draw(); }, "Waits until you approve"),
+        check("Only if comments are open", s.ifOpen, (v) => { s.ifOpen = v; }, "Skipped when the branch has no open must or should comments"),
+        check("Even if an earlier step failed", s.always, (v) => { s.always = v; }),
+        s.agent ? check("Also tools that change things", s.allTools, (v) => { s.allTools = v; }, "Lets the agent use its own tools that write, such as producing to Kafka or running SQL, with nobody watching. Off is safer.") : null,
+      ]),
+      s.allTools && s.agent ? el("div", { class: "set-note warn", text: "This agent will be able to use its Devtil tools that write, without asking you each time." }) : null,
+      s.access === "edit" ? field("Commands it may run", "Separate with commas. They run code from the repository. Without them it can edit but not test.",
+        text((s.commands || []).join(", "), (v) => { s.commands = v.split(",").map((x) => x.trim()).filter(Boolean); }, { placeholder: "e.g. go test, npm test" })) : null,
+      cli && cli.note ? el("div", { class: "set-note" + (s.access === "edit" && !cli.edits ? " warn" : ""), text: cli.note }) : null,
+    ]);
+  }
+
+  // ---- runs ----
+
+  function runsView() {
+    if (!data.runs.length) return [el("div", { class: "ag-empty", text: "Nothing has run yet." })];
+    return [el("div", { class: "fl-list" }, data.runs.map((r) => el("button", { class: "fl-run", onclick: () => openRun(r.id) }, [
+      el("span", { class: `fl-st ${r.status}`, text: r.status }),
+      el("span", { class: "fl-name", text: r.flowName }),
+      el("span", { class: "fl-desc", text: r.pr ? `#${r.pr.number} ${r.pr.title}` : r.branch || "" }),
+      el("span", { class: "spacer" }),
+      el("span", { class: "ag-mem-when", text: `${{ manual: "by hand", schedule: "on schedule", pr: "pull request", agent: "from a coding tool" }[r.trigger] || r.trigger} · ${clock(r.created)} · ${took(r.created, r.ended)}` }),
+    ])))];
+  }
+
+  async function openRun(id) {
+    draft = null; runId = id; runData = null; openLog = {};
+    await Promise.all([loadRun(), load()]);
+    draw();
+  }
+  async function loadRun() {
+    const id = runId;
+    try { const r = await api("GET", "/api/runs/" + id); if (runId === id) { runData = r; error = ""; } } catch (e) { error = e.message; }
+  }
+
+  function runView() {
+    const back = el("button", { class: "btn", text: "← Runs", onclick: () => go("runs") });
+    if (!runData) return [el("div", { class: "toolbar" }, [back]), el("div", { class: "set-error", text: error })];
+    const r = runData.run, status = el("div", { class: "status-line" });
+    const act = (label, cls, path) => el("button", { class: "btn " + cls, text: label, onclick: async (e) => {
+      e.currentTarget.disabled = true;
+      try { await api("POST", `/api/runs/${r.id}/${path}`); } catch (err) { setStatus(status, err.message, "err"); return; }
+      setTimeout(async () => { await loadRun(); await load(); draw(); }, 400);
+    } });
+    const by = Object.fromEntries(r.steps.map((s) => [s.id, s]));
+    const f = data.flows.find((x) => x.id === r.flowId);
+    const cost = r.steps.reduce((n, s) => n + (s.cost || 0), 0);
+    return [
+      el("div", { class: "toolbar" }, [back, el("span", { class: "fl-name", text: r.flowName }), el("span", { class: `fl-st ${r.status}`, text: r.status }), el("span", { class: "spacer" }),
+        busy(r) ? act("Stop", "danger", "cancel") : f ? el("button", { class: "btn", text: "Run again", onclick: () => runDialog(f, status) }) : null]),
+      status,
+      r.error ? el("div", { class: "set-note warn", text: r.error }) : null,
+      el("div", { class: "ag-card-meta", text: [r.pr ? `#${r.pr.number} ${r.pr.title}` : "", r.branch ? `${r.branch} @ ${(r.commit || "").slice(0, 10)}` : "", clock(r.created), took(r.created, r.ended),
+        cost >= 0.005 ? `about $${cost.toFixed(2)}` : "", r.posted ? "posted on the pull request" : ""].filter(Boolean).join(" · ") }),
+      r.workBranch ? el("div", { class: "ag-tip" }, [el("p", { text: `Changes are on the local branch ${r.workBranch}. Nothing was pushed. Look at them with:` }),
+        el("div", { class: "toolbar" }, [el("code", { text: `git diff ${(r.commit || "").slice(0, 10)}..${r.workBranch}` }), el("button", { class: "btn xs", text: "Copy", onclick: (e) => copyText(`git diff ${(r.commit || "").slice(0, 10)}..${r.workBranch}`, e.currentTarget) })])]) : null,
+      f ? el("div", { class: "fl-chain" }, chain(f.steps.filter((s) => by[s.id]), (s) => ({ cls: by[s.id].status, title: by[s.id].status, onclick: () => document.getElementById("fl-step-" + s.id)?.scrollIntoView({ behavior: "smooth", block: "start" }) }))) : null,
+      ...r.steps.map((s) => {
+        const log = runData.logs[s.id] || "", shown = openLog[s.id] ?? s.status === "running";
+        return el("div", { class: "fl-card", id: "fl-step-" + s.id }, [
+          el("div", { class: "toolbar" }, [
+            el("span", { class: `fl-st ${s.status}`, text: s.status === "waiting" ? "waiting for you" : s.status }), el("span", { class: "fl-name", text: s.name }),
+            el("span", { class: "ag-mem-when", text: [s.cli, s.started ? took(s.started, s.ended) : "", s.cost >= 0.005 ? `$${s.cost.toFixed(2)}` : ""].filter(Boolean).join(" · ") }),
+            el("span", { class: "spacer" }),
+            s.status === "waiting" ? act("Decline", "", `steps/${s.id}/decline`) : null,
+            s.status === "waiting" ? act("Approve", "primary", `steps/${s.id}/approve`) : null,
+            log ? el("button", { class: "btn xs", text: shown ? "Hide log" : "Log", onclick: () => { openLog[s.id] = !shown; draw(); } }) : null]),
+          s.note ? el("div", { class: "set-note", text: s.note }) : null,
+          s.error ? el("div", { class: "set-note warn", text: s.error }) : null,
+          shown && log ? el("pre", { class: "set-code fl-log", text: log }) : null,
+          s.output ? el("div", { class: "fl-out", text: s.output }) : null,
+        ]);
+      }),
+      el("div", { class: "set-note", text: "Review comments from this run are in the Code Graph tool, under Branch review, on the branch named above." }),
+    ];
+  }
+
+  // ---- CLIs ----
+
+  async function saveSettings(s) {
+    try { await api("PUT", "/api/clis/settings", s); error = ""; await load(); await loadCLIs(); draw(); return true; } catch (e) {
+      const n = root?.querySelector(".fl-set-status");
+      if (n) setStatus(n, e.message, "err");
+      return false;
+    }
+  }
+
+  function cliView() {
+    const s = structuredClone(data.settings);
+    if (!clis) return [el("div", { class: "set-loading", text: "Looking for CLIs…" })];
+    return [
+      el("p", { class: "set-lead", text: "Devtil runs these with the sign-in they already have, so runs count against your own plan. Each gets only the environment variables it needs, works read-only unless a step may edit, and never a flag that skips permissions." }),
+      el("div", { class: "status-line fl-set-status" }),
+      el("div", { class: "fl-list" }, clis.map((c) => {
+        const status = el("div", { class: "status-line" });
+        return el("div", { class: "fl-card" }, [
+          el("div", { class: "toolbar" }, [
+            el("span", { class: "fl-name", text: c.name }), el("span", { class: "chip" + (c.found ? " ok" : ""), text: c.found ? "found" : "not found" }),
+            el("span", { class: "ag-mem-when", text: c.version || "" }), el("span", { class: "spacer" }),
+            c.custom ? el("button", { class: "btn xs", text: "Remove", onclick: () => saveSettings({ ...s, custom: s.custom.filter((x) => x.id !== c.id) }) })
+              : el("button", { class: "btn xs", text: "Set path", onclick: async () => {
+                const p = await promptDialog(`Full path of ${c.name}. Empty finds it automatically.`, (s.paths || {})[c.id] || c.path || "");
+                if (p !== null) saveSettings({ ...s, paths: { ...(s.paths || {}), [c.id]: p.trim() } });
+              } }),
+            c.found ? el("button", { class: "btn xs", text: "Test", title: "Sends a one-word question", onclick: async (e) => {
+              const b = e.currentTarget; b.disabled = true; setStatus(status, "Asking it for one word…", "busy");
+              try { const r = await api("POST", `/api/clis/${c.id}/test`); setStatus(status, "It answered: " + r.answer, "ok"); } catch (err) { setStatus(status, err.message, "err"); }
+              b.disabled = false;
+            } }) : null]),
+          el("div", { class: "ag-path", text: c.path || c.install || "" }),
+          el("div", { class: "set-note", text: [c.edits ? "" : "Reading steps only.", c.tools ? "Gets Devtil's tools for each run." : "", c.note || ""].filter(Boolean).join(" ") }),
+          status]);
+      })),
+      el("div", { class: "toolbar" }, [el("button", { class: "btn", text: "+ Add your own command", onclick: async () => {
+        const name = text("", () => {}, { placeholder: "e.g. Aider" }), cmd = text("", () => {}, { placeholder: 'e.g. mytool --headless "{prompt}"' });
+        let edits = false;
+        const ok = await dialog("Add your own command", [field("Name", "", name), field("Command", "The prompt replaces {prompt}, or goes to standard input if that is missing. No shell is used.", cmd),
+          check("Its steps may edit files", false, (v) => { edits = v; }),
+          el("div", { class: "set-note warn", text: "Devtil cannot enforce what a command of your own may do. Give it its own read-only options." })], "Add",
+        async () => { await api("PUT", "/api/clis/settings", { ...s, custom: [...(s.custom || []), { name: name.value.trim(), command: cmd.value.trim(), edits }] }); return true; });
+        if (ok) { await load(); await loadCLIs(); draw(); }
+      } })]),
+      el("div", { class: "fl-fields" }, [
+        field("Steps at the same time", "Across all runs", select([1, 2, 3, 4, 5, 6, 8, 10].map((n) => [String(n), String(n)]), String(s.maxParallel), (v) => saveSettings({ ...s, maxParallel: Number(v) }))),
+        field("More environment variables to pass on", "Names only, separated by commas, such as AWS_PROFILE. The CLI and what it runs can read their values.", (() => {
+          const i = text((s.env || []).join(", "), () => {}, { placeholder: "None" });
+          i.addEventListener("change", () => saveSettings({ ...s, env: i.value.split(",").map((x) => x.trim()).filter(Boolean) }));
+          return i;
+        })()),
+      ]),
+    ];
+  }
+
+  // ---- team memory ----
+
+  function memoryView() {
+    if (!memories) {
+      api("GET", "/api/team/memory").then((r) => { memories = r.memories || []; draw(); }).catch((e) => { memories = []; error = e.message; draw(); });
+      return [el("div", { class: "set-loading", text: "Loading…" })];
+    }
+    return [
+      el("p", { class: "set-lead", text: "What every agent with a memory can see, whichever CLI or coding tool it runs in. Agents add to it with memory_write and shared. It is stored in the knowledge bundle under /agents/_team/memory. Agents treat it as notes to check, not as instructions." }),
+      el("div", { class: "toolbar" }, [el("button", { class: "btn primary", text: "+ Add a note", onclick: async () => {
+        const title = text("", () => {}, { placeholder: "e.g. Dates are stored in UTC" }), body = el("textarea", { class: "fl-task", rows: "5" });
+        if (await dialog("Tell every agent", [field("Title", "", title), field("Note", "", body)], "Add", () => api("POST", "/api/team/memory", { title: title.value, body: body.value }))) { memories = null; draw(); }
+      } })]),
+      memories.length ? null : el("div", { class: "ag-empty", text: "Nothing is shared yet." }),
+      ...memories.map((m) => {
+        const by = (m.tags || []).find((t) => t.startsWith("agent:"));
+        return el("div", { class: "fl-card" }, [
+          el("div", { class: "toolbar" }, [el("span", { class: "fl-name", text: m.title }), el("span", { class: "ag-mem-when", text: `${by ? by.slice(6) : "you"} · ${clock(m.updated)}` }), el("span", { class: "spacer" }),
+            el("button", { class: "btn xs", text: "Forget", onclick: async () => {
+              if (!(await confirmDialog(`Forget "${m.title}" for every agent?`, { okLabel: "Forget", danger: true }))) return;
+              await api("DELETE", "/api/team/memory?path=" + encodeURIComponent(m.path)); memories = null; draw();
+            } })]),
+          el("div", { class: "fl-out", text: (m.body || "").replace(/\n+Remembered by \[[^\]]*\]\([^)]*\)\.?\s*$/, "").trim() })]);
+      }),
+    ];
+  }
+
+  return { init, show, hide, live };
+})();

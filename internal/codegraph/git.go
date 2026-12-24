@@ -166,11 +166,11 @@ func resolveBranch(dir, name string) (string, error) {
 	return "", fmt.Errorf("no branch %q", name)
 }
 
-// defaultBase is the branch work on commit is normally compared with. A local
+// DefaultBase is the branch work on commit is normally compared with. A local
 // main is often behind the one on the server, and comparing with it would
 // blame the branch for work that is already merged, so of the two the one the
 // branch parted from most recently wins.
-func defaultBase(dir, commit string) string {
+func DefaultBase(dir, commit string) string {
 	names := []string{"main", "master", "develop"}
 	if out, err := git(dir, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"); err == nil {
 		names = append([]string{strings.TrimPrefix(strings.TrimSpace(out), "origin/")}, names...)

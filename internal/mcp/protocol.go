@@ -82,6 +82,11 @@ type Options struct {
 	// instructions become the server's instructions, and its tools are the
 	// agent's share of the toolbox. Empty serves the whole toolbox.
 	Agent string
+	// Run narrows the server further, to one step of a workflow.
+	Run *RunScope
+	// Flows lets the main endpoint list and start workflows. Nil where there
+	// is no engine to run them, such as on stdio.
+	Flows FlowRunner
 }
 
 // Server speaks MCP over a reader/writer pair.
@@ -92,6 +97,8 @@ type Server struct {
 	store    *store.Store
 	okfDir   string
 	agent    string
+	run      *RunScope
+	flows    FlowRunner
 	sessions *sessions // Streamable HTTP transport only
 
 	mu    sync.Mutex // serialises writes; one JSON message per line
@@ -102,7 +109,7 @@ type Server struct {
 // NewServer builds a server with the full Devtil tool set registered, reading
 // and writing MCP over the given stream pair (the stdio transport).
 func NewServer(in io.Reader, out io.Writer, opt Options) *Server {
-	s := &Server{in: in, out: out, store: opt.Store, okfDir: opt.OKFDir, agent: opt.Agent,
+	s := &Server{in: in, out: out, store: opt.Store, okfDir: opt.OKFDir, agent: opt.Agent, run: opt.Run, flows: opt.Flows,
 		tools: map[string]*Tool{}, sessions: newSessions()}
 	s.registerAll()
 	return s

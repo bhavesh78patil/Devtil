@@ -111,6 +111,26 @@ window.DevtilAgents = (() => {
 
   function init(c) {
     ctx = c;
+    window.DevtilFlows.init({
+      agents: () => agents.map((x) => x.agent),
+      ensureTeam: async (slugs) => {
+        await addTeam(TEAM.filter((t) => slugs.includes(slugOf(t.name))));
+        const missing = slugs.filter((s) => !agents.some((x) => x.agent.slug === s));
+        if (missing.length) throw new Error("These agents are missing: " + missing.join(", "));
+      },
+    });
+  }
+  const slugOf = (name) => name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+  const inFlows = () => space().agentsView === "flows";
+
+  async function openFlows() {
+    if (dirty && !(await confirmDialog("Discard unsaved changes to this agent?", { okLabel: "Discard", danger: true }))) return;
+    dirty = false;
+    draft = null;
+    space().activeAgent = "";
+    space().agentsView = "flows";
+    ctx.save();
+    ctx.rerender();
   }
 
   async function enter() {
@@ -133,6 +153,7 @@ window.DevtilAgents = (() => {
   async function select(slug) {
     if (dirty && !(await confirmDialog("Discard unsaved changes to this agent?", { okLabel: "Discard", danger: true }))) return;
     space().activeAgent = slug;
+    space().agentsView = "";
     ctx.save();
     if (!slug) draft = null;
     loadDraft();
@@ -150,6 +171,7 @@ window.DevtilAgents = (() => {
     dirty = true;
     subtab = "profile";
     space().activeAgent = "";
+    space().agentsView = "";
     ctx.rerender();
     document.querySelector(".ag-name-input")?.focus();
   }
@@ -266,6 +288,11 @@ window.DevtilAgents = (() => {
     ul.replaceChildren();
     if (!loaded) { ul.append(el("li", { class: "ag-empty", text: "Loading…" })); return; }
     if (loadError) { ul.append(el("li", { class: "ag-empty err", text: loadError })); return; }
+    ul.append(el("li", { class: "ag-item ag-flows-link" + (inFlows() ? " active" : ""), title: "Run agents in steps, on a schedule or on pull requests", onclick: openFlows }, [
+      el("span", { class: "glyph cat-infra sm", text: "WF", "aria-hidden": "true" }),
+      el("span", { class: "ag-item-name", text: "Workflows" }),
+      el("span", { class: "ag-item-count", text: "→" }),
+    ]));
     const q = sidebarQuery.trim().toLowerCase();
     const hits = agents.filter(({ agent: a }) => !q || [a.name, a.description, a.slug].join(" ").toLowerCase().includes(q));
     if (draft && !draft.slug) {
@@ -308,6 +335,12 @@ window.DevtilAgents = (() => {
   function drawMain() {
     if (!rootNode) return;
     if (!loaded) { rootNode.replaceChildren(el("div", { class: "set-loading", text: "Loading agents…" })); return; }
+    if (inFlows() && !draft) {
+      if (rootNode.querySelector(".fl")) return;
+      window.DevtilFlows.show(rootNode);
+      return;
+    }
+    window.DevtilFlows.hide();
     rootNode.replaceChildren(draft ? studio() : home());
   }
 
@@ -329,6 +362,7 @@ window.DevtilAgents = (() => {
         el("p", { text: "Define an agent once — its instructions, the tools and connections it may use, what it can read — and every coding tool that speaks MCP can load it. What it learns is written to the knowledge bundle as Open Knowledge Format, so Claude Code, Cursor and VS Code all share the same memory." }),
         el("div", { class: "home-cta" }, [
           el("button", { class: "btn primary", text: "+ New agent", onclick: () => startNew() }),
+          el("button", { class: "btn", text: "Workflows", onclick: openFlows }),
           el("button", { class: "btn", text: "Settings · MCP", onclick: () => ctx.openSettings() }),
         ]),
       ]),
@@ -479,7 +513,7 @@ window.DevtilAgents = (() => {
 
   function capabilities() {
     const a = draft;
-    const groups = (info && info.groups ? info.groups : []).filter((g) => g.id !== "agents" && g.id !== "agent_admin" && g.id !== "code_admin" && g.id !== "knowledge");
+    const groups = (info && info.groups ? info.groups : []).filter((g) => g.id !== "agents" && g.id !== "agent_admin" && g.id !== "code_admin" && g.id !== "flows" && g.id !== "knowledge");
     const toolSet = new Set(a.tools || []);
     const groupSet = new Set(a.groups || []);
 

@@ -11,7 +11,9 @@ credentials stay on your machine.
 - **No telemetry.** Devtil makes **no** outbound calls of its own. The only
   network requests are the ones *you* trigger: the API client hitting the URL
   you type, the SSH/SFTP/Kafka/DB/Elastic clients connecting to the hosts you
-  configure. Nothing is sent to the author or any third party.
+  configure, and the coding CLIs and `gh` that a workflow you set up runs.
+  Nothing is sent to the author. A CLI sends code to its own provider, as it
+  does when you run it yourself.
 - **No embedded secrets.** The repository contains no credentials, keys, or
   tokens. CI builds are unsigned by default and use no secrets unless you add
   your own signing certificates.
@@ -94,6 +96,39 @@ directory only; concept paths are normalised and clamped to the bundle root,
 so a path containing `../` cannot write elsewhere on disk. Treat the bundle as
 agent-authored content: review it before committing it, the same as any other
 generated file.
+
+## Workflows
+
+A workflow makes Devtil start coding CLIs with nobody watching, and what they
+read, such as a pull request, may be written to mislead them. So:
+
+- **Reading is the default.** A step edits only if you allow it, on a copy of
+  the repository, on a new branch that is never pushed. It runs only the
+  commands you list; shells, `env`, `kill`, `git`, `gh`, `curl` and similar
+  cannot be listed. Devtil never passes a flag that skips permissions.
+- **Few environment variables are passed on**: the basics, the CLI's own, and
+  names you add under *CLIs*. A CLI needs its own key to work.
+- **An agent's Devtil tools are its own**, minus those that change things
+  unless you allow that for the step. A run reaches only its own project and
+  branch, through an address that stops working when the step ends.
+- **Agent settings in a pull request** (`.claude`, `.mcp.json`, `.codex`, …)
+  are set aside, so it cannot configure its own reviewer. Pull requests from
+  forks are skipped unless you include them, and cannot write memories.
+- **Secrets are masked** in the changes given to an agent, in logs and in
+  results. Agents cannot create or change workflows.
+
+What this does not cover:
+
+- **How well a CLI is confined is up to the CLI.** Claude Code is kept to
+  its folder. So is Codex in a reading step; in an editing one it can read the
+  rest of the disk, except places known to hold keys and passwords. The others
+  follow their own rules, and Devtil cannot limit a command of your own.
+- **A command you allow runs code from the repository** as you. `npm test`
+  does whatever the tests say. Be careful with branches you did not write.
+- Masking works by pattern and can miss a secret.
+
+The API and MCP endpoint answer only to requests addressed to this computer,
+and refuse those that a web page from elsewhere makes.
 
 ## Logs
 

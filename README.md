@@ -329,6 +329,42 @@ to it. They appear in the Knowledge Graph, validate like any other concept and
 travel with a bundle export — so a team can share agents along with what they
 know. Writing a memory with the same title updates it instead of duplicating.
 
+### Workflows: agents run by your coding CLIs
+
+**Agents → Workflows** lets Devtil do the starting. A workflow is a set of
+steps. Each step is an agent (or just a task) run by a coding CLI that is
+already installed and signed in on your computer: Claude Code, Codex, Gemini,
+GitHub Copilot, Cursor, Devin, OpenCode, or a command of your own. Steps run
+one after another or side by side, and each sees the results of the ones
+before it. Runs count against your own plan with that CLI.
+
+| Ready-made | Starts | What it does |
+|---|---|---|
+| Review new pull requests | when one is opened or gets commits | Two reviewers, then one verdict |
+| Full branch review | by hand | The whole review team side by side, then one verdict |
+| Review, then fix | by hand | Review, your approval, fixes on a new branch, a second look |
+| Plan, build, review | by hand | You say what you want and approve the plan before any code |
+| Morning health check | weekdays, 08:40 | What is most worth your time in the code |
+
+Picking one opens it in the editor and adds the agents it needs.
+
+- **Starting.** By hand (on a branch or a pull request), at a time of day,
+  every so often, or on pull requests. The last uses GitHub's `gh` with your
+  sign-in, and leaves alone the ones that were open before you turned it on.
+  Schedules run **while Devtil is open**; a missed time is made up for once.
+  Each workflow has a limit per day, and *Pause schedules* stops them all.
+- **Changes** happen on a copy of the repository, never in your checkout, and
+  are committed to a new local branch `devtil/…`. Nothing is pushed.
+- **Findings** become comments under Code Graph → Branch review. Posting one
+  summary comment on the pull request is off until you turn it on.
+- **Team memory** is what one agent learned and every agent should know. An
+  agent adds to it with `memory_write` and `shared: true`; you can add and
+  remove notes under *Team memory*. It is stored in `/agents/_team/memory/`.
+- **From a coding tool**, `flow_list`, `flow_run` and `flow_status` start a
+  workflow over MCP. The group is off until you turn it on in Settings.
+
+[SECURITY.md](SECURITY.md#workflows) says what a step can and cannot do.
+
 ## Code graph
 
 Agents plan badly when they rediscover a codebase by listing directories. The

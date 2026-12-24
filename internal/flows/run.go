@@ -1,0 +1,869 @@
+package flows
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/bhavesh78patil/devtil/internal/agents"
+	"github.com/bhavesh78patil/devtil/internal/codegraph"
+	"github.com/bhavesh78patil/devtil/internal/logging"
+	"github.com/bhavesh78patil/devtil/internal/okf"
+)
+
+// States of a run and its steps.
+const (
+	Pending     = "pending"
+	Running     = "running"
+	Waiting     = "waiting" // for the developer's approval
+	Done        = "done"
+	Failed      = "failed"
+	Skipped     = "skipped"
+	Cancelled   = "cancelled"
+	Interrupted = "interrupted"
+)
+
+// StepRun is what became of one step.
+type StepRun struct {
+	ID      string  `json:"id"`
+	Name    string  `json:"name"`
+	Agent   string  `json:"agent,omitempty"`
+	CLI     string  `json:"cli,omitempty"`
+	Status  string  `json:"status"`
+	Started string  `json:"started,omitempty"`
+	Ended   string  `json:"ended,omitempty"`
+	Output  string  `json:"output,omitempty"`
+	Error   string  `json:"error,omitempty"`
+	Note    string  `json:"note,omitempty"`
+	Cost    float64 `json:"cost,omitempty"`
+}
+
+// Run is one execution of a workflow.
+type Run struct {
+	ID       string `json:"id"`
+	FlowID   string `json:"flowId"`
+	FlowName string `json:"flowName"`
+	Trigger  string `json:"trigger"` // manual, agent, schedule or pr
+	Status   string `json:"status"`
+	Created  string `json:"created"`
+	Ended    string `json:"ended,omitempty"`
+
+	Workspace string `json:"workspace"`
+	Repo      string `json:"repo,omitempty"`
+	PR        *PR    `json:"pr,omitempty"`
+	Branch    string `json:"branch,omitempty"`
+	Commit    string `json:"commit,omitempty"`
+	// WorkBranch holds what the run changed, if anything.
+	WorkBranch string    `json:"workBranch,omitempty"`
+	Input      string    `json:"input,omitempty"`
+	Posted     bool      `json:"posted,omitempty"`
+	Error      string    `json:"error,omitempty"`
+	Steps      []StepRun `json:"steps"`
+}
+
+func (r *Run) over() bool { return r.Status != Running && r.Status != Waiting && r.Status != Pending }
+
+// Scope is what a step's own MCP endpoint is bound to.
+type Scope struct {
+	Agent     string
+	Name      string // who comments are from when there is no agent
+	Workspace string
+	Branch    string
+	AllTools  bool   // include tools that change things
+	NoMemory  bool   // may recall but not remember
+	Note      string // added to the note of a comment it resolves
+}
+
+type active struct {
+	run    *Run
+	flow   Flow
+	cancel context.CancelFunc
+	gates  map[string]chan bool
+}
+
+// Engine owns the workflows and runs them.
+type Engine struct {
+	dir     string
+	noHooks string
+	code    *codegraph.Store
+	bundle  func() (*okf.Bundle, error)
+	// endpoint opens an MCP address for one step; the function closes it. An
+	// empty address means Devtil's MCP server is switched off.
+	endpoint func(Scope) (string, func())
+
+	mu       sync.Mutex
+	flows    []Flow
+	settings Settings
+	state    schedState
+	active   map[string]*active
+	sem      chan struct{}
+	stopping bool
+
+	owner    bool // this process holds the schedule
+	unlock   func()
+	polling  sync.Mutex
+	versions sync.Map
+	wg       sync.WaitGroup
+	quit     chan struct{}
+}
+
+// New opens the engine on a data directory. Nothing runs until Start or Run.
+func New(dir string, code *codegraph.Store, bundle func() (*okf.Bundle, error), endpoint func(Scope) (string, func())) (*Engine, error) {
+	dir, err := filepath.Abs(dir) // git and the CLIs run in other folders
+	if err != nil {
+		return nil, err
+	}
+	e := &Engine{dir: dir, code: code, bundle: bundle, endpoint: endpoint, active: map[string]*active{}, quit: make(chan struct{})}
+	e.noHooks = filepath.Join(dir, "no-hooks")
+	if err := os.MkdirAll(e.noHooks, 0o700); err != nil {
+		return nil, err
+	}
+	for p, v := range map[string]any{"flows.json": &e.flows, "settings.json": &e.settings, "schedule.json": &e.state} {
+		if err := readJSON(filepath.Join(dir, p), v); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("%s: %w", p, err)
+		}
+	}
+	if err := e.settings.normalize(); err != nil {
+		return nil, err
+	}
+	e.state.init()
+	e.sem = make(chan struct{}, e.settings.MaxParallel)
+	return e, nil
+}
+
+// Settings returns the current settings.
+func (e *Engine) Settings() Settings {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.settings
+}
+
+// SaveSettings replaces the settings.
+func (e *Engine) SaveSettings(s Settings) error {
+	if err := s.normalize(); err != nil {
+		return err
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if err := writeJSON(filepath.Join(e.dir, "settings.json"), s); err != nil {
+		return err
+	}
+	if s.MaxParallel != e.settings.MaxParallel {
+		e.sem = make(chan struct{}, s.MaxParallel) // steps already running keep their old slot
+	}
+	e.settings = s
+	return nil
+}
+
+// Flows lists the workflows.
+func (e *Engine) Flows() []Flow {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return append([]Flow{}, e.flows...)
+}
+
+// Flow finds one by id.
+func (e *Engine) Flow(id string) (Flow, error) {
+	for _, f := range e.Flows() {
+		if f.ID == id {
+			return f, nil
+		}
+	}
+	return Flow{}, fmt.Errorf("no workflow %q", id)
+}
+
+// Save creates a workflow (empty ID) or replaces one.
+func (e *Engine) Save(f Flow) (Flow, error) {
+	if err := f.Normalize(); err != nil {
+		return f, err
+	}
+	w, _, err := e.code.Find(f.Workspace)
+	if err != nil {
+		return f, err
+	}
+	f.Workspace = w.ID
+	if _, err := e.repoOf(f); err != nil {
+		return f, err
+	}
+	known := map[string]tool{}
+	for _, t := range e.allTools() {
+		known[t.id] = t
+	}
+	b, err := e.bundle()
+	if err != nil {
+		return f, err
+	}
+	for _, s := range f.Steps {
+		if s.Agent != "" {
+			if _, err := agents.Get(b, s.Agent); err != nil {
+				return f, fmt.Errorf("step %q: there is no agent %q", s.Name, s.Agent)
+			}
+		}
+		id := s.CLI
+		if id == "" {
+			id = f.CLI
+		}
+		if id == "" {
+			continue
+		}
+		t, ok := known[id]
+		if !ok {
+			return f, fmt.Errorf("unknown CLI %q", id)
+		}
+		if s.Access == Edit && !t.edits {
+			return f, fmt.Errorf("step %q edits, and %s is only used for reading", s.Name, t.label)
+		}
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	list := append([]Flow{}, e.flows...)
+	at := -1
+	for i := range list {
+		if f.ID != "" && list[i].ID == f.ID {
+			at = i
+		}
+	}
+	if f.ID != "" && at < 0 {
+		return f, fmt.Errorf("no workflow %q", f.ID)
+	}
+	if at < 0 {
+		base := okf.Slug(f.Name)
+		if len(base) > 40 {
+			base = strings.Trim(base[:40], "-")
+		}
+		if base == "" {
+			base = "workflow"
+		}
+		f.ID = base
+		for n := 2; ; n++ {
+			taken := false
+			for _, x := range list {
+				taken = taken || x.ID == f.ID
+			}
+			if !taken {
+				break
+			}
+			f.ID = fmt.Sprintf("%s-%d", base, n)
+		}
+		list = append(list, f)
+	} else {
+		if t := list[at].Trigger; t.Kind != f.Trigger.Kind || !list[at].Enabled || list[at].Repo != f.Repo || list[at].Workspace != f.Workspace {
+			delete(e.state.Seen, f.ID) // a new watch starts from now
+		}
+		list[at] = f
+	}
+	if err := writeJSON(filepath.Join(e.dir, "flows.json"), list); err != nil {
+		return f, err
+	}
+	e.flows = list
+	e.state.Next[f.ID] = f.next(time.Now())
+	if f.Enabled && f.Trigger.Kind == PRs && e.state.Seen[f.ID] == nil {
+		e.state.Next[f.ID] = time.Now() // take note of what is open already
+	}
+	e.saveState()
+	return f, nil
+}
+
+// Delete removes a workflow. Its past runs stay.
+func (e *Engine) Delete(id string) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	list := []Flow{}
+	for _, f := range e.flows {
+		if f.ID != id {
+			list = append(list, f)
+		}
+	}
+	if len(list) == len(e.flows) {
+		return fmt.Errorf("no workflow %q", id)
+	}
+	if err := writeJSON(filepath.Join(e.dir, "flows.json"), list); err != nil {
+		return err
+	}
+	e.flows = list
+	e.state.forget(id)
+	e.saveState()
+	return nil
+}
+
+// Start begins a run and returns at once.
+func (e *Engine) Start(flowID, trigger, branch, input string, pr *PR) (Run, error) {
+	f, err := e.Flow(flowID)
+	if err != nil {
+		return Run{}, err
+	}
+	if branch == "" {
+		branch = f.Branch
+	}
+	if branch != "" && !branchOK.MatchString(branch) {
+		return Run{}, fmt.Errorf("%q is not a branch name", branch)
+	}
+	if pr == nil && f.Trigger.Kind == PRs && trigger != "manual" && trigger != "agent" {
+		return Run{}, errors.New("this workflow needs a pull request")
+	}
+	id := make([]byte, 3)
+	if _, err := rand.Read(id); err != nil {
+		return Run{}, err
+	}
+	now := time.Now()
+	r := &Run{ID: now.UTC().Format("20060102-150405-") + hex.EncodeToString(id), FlowID: f.ID, FlowName: f.Name, Trigger: trigger,
+		Status: Running, Created: stamp(now), Workspace: f.Workspace, Branch: branch, PR: pr, Input: clipText(strings.TrimSpace(input), 20_000)}
+	for _, s := range f.Steps {
+		r.Steps = append(r.Steps, StepRun{ID: s.ID, Name: s.Name, Agent: s.Agent, Status: Pending})
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	a := &active{run: r, flow: f, cancel: cancel, gates: map[string]chan bool{}}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.stopping {
+		cancel()
+		return Run{}, errors.New("Devtil is closing")
+	}
+	if len(e.active) >= 50 {
+		cancel()
+		return Run{}, errors.New("too many runs are already going")
+	}
+	e.active[r.ID] = a
+	e.persist(r)
+	e.wg.Add(1)
+	go func() {
+		defer e.wg.Done()
+		defer cancel()
+		e.execute(ctx, a)
+	}()
+	return copyRun(r), nil
+}
+
+func stamp(t time.Time) string { return t.UTC().Format(time.RFC3339) }
+
+func copyRun(r *Run) Run {
+	c := *r
+	c.Steps = append([]StepRun{}, r.Steps...)
+	return c
+}
+
+func (e *Engine) runDir() string { return filepath.Join(e.dir, "runs") }
+
+// persist writes a run; the caller holds mu.
+func (e *Engine) persist(r *Run) {
+	if err := writeJSON(filepath.Join(e.runDir(), r.ID+".json"), r); err != nil {
+		logging.Logf("flows: could not save run %s: %v", r.ID, err)
+	}
+}
+
+// update changes a run under the lock and saves it.
+func (e *Engine) update(a *active, fn func(r *Run)) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	fn(a.run)
+	if !a.run.over() {
+		a.run.Status = Running
+		waiting, running := false, false
+		for _, s := range a.run.Steps {
+			waiting = waiting || s.Status == Waiting
+			running = running || s.Status == Running
+		}
+		if waiting && !running {
+			a.run.Status = Waiting
+		}
+	}
+	e.persist(a.run)
+}
+
+func (e *Engine) execute(ctx context.Context, a *active) {
+	r, f := a.run, a.flow
+	logging.Logf("flows: run %s of %s started (%s)", r.ID, f.ID, r.Trigger)
+	t, err := e.prepare(ctx, r, f)
+	if err != nil {
+		e.release(t)
+		e.finish(a, err)
+		return
+	}
+	e.update(a, func(r *Run) { r.Repo, r.Branch, r.Commit = t.repo, t.branch, t.commit })
+
+	x := &execution{e: e, a: a, t: t, branch: t.branch}
+	done := map[string]chan struct{}{}
+	for _, s := range f.Steps {
+		done[s.ID] = make(chan struct{})
+	}
+	var wg sync.WaitGroup
+	for i, s := range f.Steps {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer close(done[s.ID])
+			for _, d := range s.After {
+				<-done[d]
+			}
+			x.step(ctx, i, s)
+		}()
+	}
+	wg.Wait()
+	if t.work != "" {
+		e.release(t)
+		e.update(a, func(r *Run) { r.WorkBranch = t.work })
+	} else {
+		e.release(t)
+	}
+	if ctx.Err() == nil && f.PostToPR && r.PR != nil {
+		if err := e.post(ctx, a, x.branch); err != nil {
+			e.finish(a, fmt.Errorf("the review was not posted: %w", err))
+			return
+		}
+	}
+	if ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	e.finish(a, err)
+}
+
+func (e *Engine) finish(a *active, err error) {
+	e.update(a, func(r *Run) {
+		r.Ended, r.Status = stamp(time.Now()), Done
+		for i := range r.Steps {
+			s := &r.Steps[i]
+			if s.Status == Pending || s.Status == Waiting {
+				s.Status = Skipped
+			}
+			if s.Status == Failed {
+				r.Status = Failed
+			}
+		}
+		switch {
+		case errors.Is(err, context.Canceled):
+			r.Status = Cancelled
+			if e.stopping {
+				r.Status, r.Error = Interrupted, "Devtil was closed while this ran"
+			}
+		case err != nil:
+			r.Status, r.Error = Failed, err.Error()
+		}
+	})
+	e.mu.Lock()
+	delete(e.active, a.run.ID)
+	e.mu.Unlock()
+	logging.Logf("flows: run %s ended: %s", a.run.ID, a.run.Status)
+	e.prune()
+}
+
+// execution is the shared state of a run's steps.
+type execution struct {
+	e *Engine
+	a *active
+	t *target
+	// files is held by one editing step, or by any number that read.
+	files sync.RWMutex
+	// branch is what reading steps look at: the source, until something has
+	// been changed. Guarded by files.
+	branch string
+}
+
+func (x *execution) step(ctx context.Context, i int, s Step) {
+	e, a := x.e, x.a
+	set := func(fn func(s *StepRun)) { e.update(a, func(r *Run) { fn(&r.Steps[i]) }) }
+	end := func(status, why string) {
+		set(func(s *StepRun) { s.Status, s.Error, s.Ended = status, why, stamp(time.Now()) })
+	}
+	if ctx.Err() != nil {
+		end(Cancelled, "")
+		return
+	}
+	prior := []StepRun{}
+	e.mu.Lock()
+	for _, d := range s.After {
+		for _, p := range a.run.Steps {
+			if p.ID == d {
+				prior = append(prior, p)
+			}
+		}
+	}
+	e.mu.Unlock()
+	for _, p := range prior {
+		if p.Status != Done && !s.Always {
+			// a step skipped for having nothing to do does not hold up the rest
+			if p.Status == Skipped && p.Note != "" {
+				continue
+			}
+			end(Skipped, fmt.Sprintf("%s did not finish", p.Name))
+			return
+		}
+	}
+	if s.IfOpen {
+		x.files.RLock()
+		n, err := e.openComments(a.run.Workspace, x.branch)
+		x.files.RUnlock()
+		if err != nil {
+			end(Failed, err.Error())
+			return
+		}
+		if n == 0 {
+			set(func(s *StepRun) {
+				s.Status, s.Note, s.Ended = Skipped, "No open must or should comments, so there was nothing to do.", stamp(time.Now())
+			})
+			return
+		}
+	}
+	if s.Approve {
+		gate := make(chan bool, 1)
+		e.mu.Lock()
+		a.gates[s.ID] = gate
+		e.mu.Unlock()
+		set(func(s *StepRun) { s.Status = Waiting })
+		select {
+		case ok := <-gate:
+			if !ok {
+				end(Skipped, "You declined it")
+				return
+			}
+		case <-ctx.Done():
+			end(Cancelled, "")
+			return
+		}
+		set(func(s *StepRun) { s.Status = Pending })
+	}
+	if s.Access == Edit {
+		x.files.Lock()
+		defer x.files.Unlock()
+	} else {
+		x.files.RLock()
+		defer x.files.RUnlock()
+	}
+	e.mu.Lock()
+	sem := e.sem
+	e.mu.Unlock()
+	select {
+	case sem <- struct{}{}:
+		defer func() { <-sem }()
+	case <-ctx.Done():
+		end(Cancelled, "")
+		return
+	}
+	set(func(s *StepRun) { s.Status, s.Started = Running, stamp(time.Now()) })
+	res, note, err := x.call(ctx, i, s, prior)
+	set(func(st *StepRun) {
+		st.Output, st.Cost, st.Note, st.Ended = clipText(res.text, maxAnswer), res.cost, note, stamp(time.Now())
+		switch {
+		case errors.Is(err, context.Canceled):
+			st.Status = Cancelled
+		case err != nil:
+			st.Status, st.Error = Failed, err.Error()
+		default:
+			st.Status = Done
+		}
+	})
+}
+
+func (x *execution) call(ctx context.Context, i int, s Step, prior []StepRun) (res result, note string, err error) {
+	e, r := x.e, x.a.run
+	id := s.CLI
+	if id == "" {
+		id = x.a.flow.CLI
+	}
+	t, bin, err := e.pick(id)
+	if err != nil {
+		return res, "", err
+	}
+	if s.Access == Edit && !t.edits {
+		return res, "", fmt.Errorf("%s is only used for reading", t.label)
+	}
+	e.update(x.a, func(r *Run) { r.Steps[i].CLI = t.label })
+	b, err := e.bundle()
+	if err != nil {
+		return res, "", err
+	}
+	var ag *agents.Agent
+	if s.Agent != "" {
+		if ag, err = agents.Get(b, s.Agent); err != nil {
+			return res, "", err
+		}
+	}
+	fork := r.PR != nil && r.PR.Fork
+	url := ""
+	if t.mcp {
+		sc := Scope{Agent: s.Agent, Name: s.Name, Workspace: r.Workspace, Branch: x.branch, AllTools: s.AllTools, NoMemory: fork}
+		if x.t.work != "" {
+			sc.Note = "on branch " + x.t.work
+		}
+		var closeIt func()
+		url, closeIt = e.endpoint(sc)
+		defer closeIt()
+	}
+	tmp, err := os.MkdirTemp(e.dir, "step-")
+	if err != nil {
+		return res, "", err
+	}
+	defer os.RemoveAll(tmp)
+	in := promptInput{run: r, step: s, agent: ag, bundle: b, t: x.t, branch: x.branch, mcp: url != "", prior: prior}
+	if s.Diff {
+		in.diff = e.diff(ctx, x.t)
+	}
+	logDir := filepath.Join(e.runDir(), r.ID)
+	if err := os.MkdirAll(logDir, 0o700); err != nil {
+		return res, "", err
+	}
+	var log io.Writer = io.Discard
+	if f, ferr := os.OpenFile(filepath.Join(logDir, s.ID+".log"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600); ferr == nil {
+		defer f.Close()
+		log = f
+	}
+	stepCtx, cancel := context.WithTimeout(ctx, time.Duration(s.Timeout)*time.Minute)
+	defer cancel()
+	res, err = e.invoke(stepCtx, t, bin, call{dir: x.t.dir, tmp: tmp, prompt: buildPrompt(in), model: s.Model, edit: s.Access == Edit, commands: s.Commands, mcp: url}, log)
+	notes := []string{}
+	if s.Access == Edit && x.t.owned {
+		// also after a failure or a stop: half a change on a branch can be
+		// looked at, one in a deleted folder is lost
+		changed, cerr := e.commit(context.WithoutCancel(ctx), x.t, s.Name+" (Devtil workflow "+x.a.flow.Name+")")
+		if cerr != nil && err == nil {
+			err = cerr
+		}
+		if changed {
+			if x.branch != x.t.work {
+				x.branch, x.t.base = x.t.work, x.t.commit
+			}
+			notes = append(notes, "Changes are on "+x.t.work+".")
+		} else if cerr == nil {
+			notes = append(notes, "It changed no files.")
+		}
+	}
+	if err != nil || url != "" {
+		return res, strings.Join(notes, " "), err
+	}
+	text, rep, rerr := takeReport(res.text)
+	res.text = text
+	if rerr != nil {
+		notes = append(notes, "Its comments could not be filed: "+rerr.Error()+".")
+	}
+	n, ferr := e.file(r, x.branch, s, ag, b, rep, fork)
+	if n != "" {
+		notes = append(notes, n)
+	}
+	return res, strings.Join(notes, " "), ferr
+}
+
+// file stores the comments and memories of an agent that could not do so
+// itself.
+func (e *Engine) file(r *Run, branch string, s Step, ag *agents.Agent, b *okf.Bundle, rep report, fork bool) (string, error) {
+	notes := []string{}
+	if len(rep.Comments) > 0 {
+		g, err := e.graph(r.Workspace, branch)
+		if err != nil {
+			return "", err
+		}
+		who := s.Name
+		if ag != nil {
+			who = ag.Name
+		}
+		list := rep.Comments[:min(len(rep.Comments), 100)]
+		out, err := e.code.AddComments(g, who, list)
+		if err != nil {
+			return "", err
+		}
+		kept, why := 0, ""
+		for _, o := range out {
+			if o.Rejected == "" {
+				kept++
+			} else if why == "" {
+				why = o.Rejected
+			}
+		}
+		n := fmt.Sprintf("%d of %d comments filed.", kept, len(rep.Comments))
+		if why != "" {
+			n += " One was refused because " + why + "."
+		}
+		notes = append(notes, n)
+	}
+	if ag != nil && ag.Memory && !fork {
+		for _, m := range rep.Memories[:min(len(rep.Memories), 10)] {
+			opt := agents.RememberOptions{Title: codegraph.MaskSecrets(m.Title), Body: codegraph.MaskSecrets(m.Body), Shared: m.Shared}
+			if _, err := agents.Remember(b, ag, opt, "agent:"+ag.Slug); err != nil {
+				notes = append(notes, "A memory was not saved: "+err.Error()+".")
+			}
+		}
+	}
+	return strings.Join(notes, " "), nil
+}
+
+func (e *Engine) graph(ws, branch string) (*codegraph.Graph, error) {
+	w, _, err := e.code.Find(ws)
+	if err != nil {
+		return nil, err
+	}
+	if branch == "HEAD" {
+		branch = ""
+	}
+	return e.code.Graph(w, branch, false)
+}
+
+func (e *Engine) openComments(ws, branch string) (int, error) {
+	g, err := e.graph(ws, branch)
+	if err != nil {
+		return 0, err
+	}
+	list, _, err := e.code.Comments(g, codegraph.CommentFilter{})
+	n := 0
+	for _, c := range list {
+		if c.Severity == "must" || c.Severity == "should" {
+			n++
+		}
+	}
+	return n, err
+}
+
+// post adds one comment to the pull request, if the workflow says so.
+func (e *Engine) post(ctx context.Context, a *active, branch string) error {
+	g, err := e.graph(a.run.Workspace, branch)
+	if err != nil {
+		return err
+	}
+	list, _, err := e.code.Comments(g, codegraph.CommentFilter{})
+	if err != nil {
+		return err
+	}
+	needed := map[string]bool{}
+	for _, s := range a.flow.Steps {
+		for _, d := range s.After {
+			needed[d] = true
+		}
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "### %s\n\n", a.flow.Name)
+	e.mu.Lock()
+	r := copyRun(a.run)
+	e.mu.Unlock()
+	said := false
+	for _, s := range r.Steps {
+		if s.Status == Done && !needed[s.ID] && s.Output != "" { // the last word, not every step's
+			b.WriteString(clipText(s.Output, 12_000) + "\n\n")
+			said = true
+		}
+	}
+	if len(list) > 0 {
+		b.WriteString("| | Where | What |\n|---|---|---|\n")
+		cell := func(s string) string { return strings.NewReplacer("|", "\\|", "\n", " ", "\r", " ").Replace(s) }
+		for i, c := range list {
+			if i == 60 {
+				fmt.Fprintf(&b, "\n%d more in Devtil.\n", len(list)-i)
+				break
+			}
+			where := c.Path
+			if c.Line > 0 {
+				where = fmt.Sprintf("%s:%d", c.Path, c.Line)
+			}
+			fmt.Fprintf(&b, "| **%s** | `%s` | **%s** %s |\n", c.Severity, cell(where), cell(c.Title), cell(clipText(c.Body, 600)))
+		}
+		said = true
+	}
+	if !said {
+		return nil // every step failed: nothing worth telling the author
+	}
+	fmt.Fprintf(&b, "\n_Reviewed %s by AI agents, run by [Devtil](https://github.com/bhavesh78patil/devtil)._\n", short(r.Commit))
+	// an @name would notify somebody
+	body := codegraph.MaskSecrets(strings.ReplaceAll(b.String(), "@", "@\u200b"))
+	if _, err := e.gh(ctx, r.Repo, clipText(body, 60_000), "pr", "comment", r.PR.URL, "--body-file", "-"); err != nil {
+		return err
+	}
+	e.update(a, func(r *Run) { r.Posted = true })
+	return nil
+}
+
+// Cancel stops a run and the CLIs it started.
+func (e *Engine) Cancel(id string) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	a := e.active[id]
+	if a == nil {
+		return errors.New("that run is not going")
+	}
+	a.cancel()
+	return nil
+}
+
+// Decide answers a step that waits for approval.
+func (e *Engine) Decide(run, step string, ok bool) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	a := e.active[run]
+	if a == nil || a.gates[step] == nil {
+		return errors.New("nothing is waiting for approval there")
+	}
+	a.gates[step] <- ok
+	delete(a.gates, step)
+	return nil
+}
+
+// Runs lists runs, newest first, without what the steps said.
+func (e *Engine) Runs(flow string, limit int) []Run {
+	names, _ := filepath.Glob(filepath.Join(e.runDir(), "*.json"))
+	sort.Sort(sort.Reverse(sort.StringSlice(names)))
+	out := []Run{}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, n := range names {
+		if len(out) == limit {
+			break
+		}
+		var r Run
+		if readJSON(n, &r) != nil || (flow != "" && r.FlowID != flow) {
+			continue
+		}
+		for i := range r.Steps {
+			r.Steps[i].Output = ""
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+// Run returns one run in full, with the end of each step's log.
+func (e *Engine) Run(id string) (Run, map[string]string, error) {
+	var r Run
+	if id == "" || strings.ContainsAny(id, `/\.`) {
+		return r, nil, errors.New("no such run")
+	}
+	e.mu.Lock()
+	err := readJSON(filepath.Join(e.runDir(), id+".json"), &r)
+	e.mu.Unlock()
+	if err != nil {
+		return r, nil, errors.New("no such run")
+	}
+	logs := map[string]string{}
+	for _, s := range r.Steps {
+		f, err := os.Open(filepath.Join(e.runDir(), id, s.ID+".log"))
+		if err != nil {
+			continue
+		}
+		if fi, err := f.Stat(); err == nil && fi.Size() > 40_000 {
+			f.Seek(-40_000, io.SeekEnd)
+		}
+		data, _ := io.ReadAll(f)
+		f.Close()
+		logs[s.ID] = strings.ToValidUTF8(string(data), "")
+	}
+	return r, logs, nil
+}
+
+const keepRuns = 200
+
+func (e *Engine) prune() {
+	names, _ := filepath.Glob(filepath.Join(e.runDir(), "*.json"))
+	sort.Strings(names)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, n := range names[:max(0, len(names)-keepRuns)] {
+		id := strings.TrimSuffix(filepath.Base(n), ".json")
+		if e.active[id] == nil {
+			os.Remove(n)
+			os.RemoveAll(filepath.Join(e.runDir(), id))
+		}
+	}
+}

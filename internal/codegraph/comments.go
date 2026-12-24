@@ -257,7 +257,7 @@ func (g *Graph) pin(c Comment) (storedComment, error) {
 	if f := g.files[c.Path]; f != nil && c.Line > 0 {
 		c.In = enclosing(f, c.Line)
 	}
-	c.Title, c.Body, c.Suggestion = maskSecrets(clip(c.Title, 200)), maskSecrets(clip(c.Body, 4000)), maskSecrets(clip(c.Suggestion, 6000))
+	c.Title, c.Body, c.Suggestion = MaskSecrets(clip(c.Title, 200)), MaskSecrets(clip(c.Body, 4000)), MaskSecrets(clip(c.Suggestion, 6000))
 	c.Branch, c.Commit = g.targets[i].branch, g.Repos[i].Commit
 	c.Status, c.Note, c.ClosedBy, c.Outdated = CommentOpen, "", "", false
 	c.Created = time.Now().UTC().Format(time.RFC3339)
@@ -268,9 +268,9 @@ func (g *Graph) pin(c Comment) (storedComment, error) {
 	return sc, nil
 }
 
-// maskSecrets keeps a reviewer from copying a credential it found into its
+// MaskSecrets keeps a reviewer from copying a credential it found into its
 // comment.
-func maskSecrets(s string) string {
+func MaskSecrets(s string) string {
 	for _, x := range secretShapes {
 		s = x.re.ReplaceAllString(s, "[redacted "+x.kind+"]")
 	}
@@ -448,7 +448,7 @@ func (s *Store) SetComment(w Workspace, ids []string, status, note, by string) e
 			if c.Status == CommentDismissed && status == CommentResolved {
 				return nil, fmt.Errorf("comment %s was dismissed by the developer", c.ID)
 			}
-			c.Status, c.Note, c.ClosedBy = status, maskSecrets(clip(strings.TrimSpace(note), 1000)), clip(by, 60)
+			c.Status, c.Note, c.ClosedBy = status, MaskSecrets(clip(strings.TrimSpace(note), 1000)), clip(by, 60)
 			if status == CommentOpen {
 				c.Note, c.ClosedBy = "", ""
 			}
