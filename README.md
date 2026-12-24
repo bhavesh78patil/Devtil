@@ -282,12 +282,14 @@ of other clients, and `agent_list` / `agent_load` take an `agent` argument.
 
 ### The code review team
 
-Six agents that work as they are. Add all of them with one click in the Agents
+Eight agents that work as they are. Add all of them with one click in the Agents
 space; an agent you already have by the same name is left alone.
 
 | Agent | Looks for |
 |---|---|
 | **Code reviewer** | Bugs, edge cases and callers the change breaks. Start with this one |
+| **Requirements reviewer** | Requirements of the ticket that are missing, and features that got lost |
+| **Standards reviewer** | Breaks with the project's own written rules and habits |
 | **Security reviewer** | Missing access checks, injection, leaked secrets and data |
 | **Architecture reviewer** | Wrong-way dependencies, broken contracts, duplication |
 | **Test reviewer** | Changed behaviour that no test would catch |
@@ -340,8 +342,8 @@ before it. Runs count against your own plan with that CLI.
 
 | Ready-made | Starts | What it does |
 |---|---|---|
-| Review new pull requests | when one is opened or gets commits | Two reviewers, then one verdict |
-| Full branch review | by hand | The whole review team side by side, then one verdict |
+| Review new pull requests | when one is opened or gets commits | The end-to-end review below, posted on the pull request |
+| Full branch review | by hand | The same for your own branch, plus tests and performance |
 | Review, then fix | by hand | Review, your approval, fixes on a new branch, a second look |
 | Plan, build, review | by hand | You say what you want and approve the plan before any code |
 | Morning health check | weekdays, 08:40 | What is most worth your time in the code |
@@ -355,13 +357,33 @@ Picking one opens it in the editor and adds the agents it needs.
   Each workflow has a limit per day, and *Pause schedules* stops them all.
 - **Changes** happen on a copy of the repository, never in your checkout, and
   are committed to a new local branch `devtil/…`. Nothing is pushed.
-- **Findings** become comments under Code Graph → Branch review. Posting one
-  summary comment on the pull request is off until you turn it on.
+- **Findings** become comments under Code Graph → Branch review. A workflow
+  can also post them on the pull request, in your name. Only *Review new pull
+  requests* starts with that ticked; look at it before you create it.
 - **Team memory** is what one agent learned and every agent should know. An
   agent adds to it with `memory_write` and `shared: true`; you can add and
   remove notes under *Team memory*. It is stored in `/agents/_team/memory/`.
 - **From a coding tool**, `flow_list`, `flow_run` and `flow_status` start a
   workflow over MCP. The group is off until you turn it on in Settings.
+
+**The end-to-end review.** Five reviewers work side by side and a last step
+gives one verdict. Besides the changes, Devtil works out and tells them:
+
+| | From |
+|---|---|
+| What was asked for | The **Jira** ticket named in the branch, title, description or commits, with acceptance criteria and latest comments; the pull request, its commits and its checks |
+| Impact | The code graphs of the pull request's branch **and of the branch it goes into**, whichever that is: changed signatures and removals with their callers, callers the target gained meanwhile, files changed on both sides, new module dependencies, removed tests |
+| Standards | `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`, style guides and similar, as they were before the change |
+
+The requirements step checks each requirement, and that nothing which worked
+before is lost. On GitHub the result is one review: comments on the lines, and
+a summary. It never approves or blocks, and does not repeat what an earlier run
+said. In your own workflows, the *Tell it* boxes of a step give it the same.
+
+Connect Jira under **CLIs & Jira** (Cloud with an API token, Data Center with a
+personal access token). Without it, reviews go by the pull request and say so.
+Six steps means six CLI sessions for each push to a pull request; the limit per
+day and fewer steps keep that in check.
 
 [SECURITY.md](SECURITY.md#workflows) says what a step can and cannot do.
 
@@ -404,6 +426,7 @@ nothing goes over the network.
 | `code_references` | Definitions and uses of a symbol on that branch |
 | `code_impact` | What depends on the files you mean to change, and which tests reach them |
 | `code_review_guide` | A branch's changes in reading order, with what to look closer at |
+| `code_compare_branches` | What merging would do to the target branch, callers added there meanwhile included |
 | `code_comment_add` / `code_comments` / `code_comment_resolve` | Leave, read and resolve review comments on a branch |
 
 Each takes `workspace` (an agent can pass its working directory, and a worktree

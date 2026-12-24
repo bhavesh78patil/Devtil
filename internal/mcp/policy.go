@@ -79,7 +79,7 @@ var Groups = []Group{
 	{
 		ID: "code", Label: "Code graph",
 		Desc:  "Modules, symbols and dependencies of the projects added in the Code Graph tool, per git branch. Read-only: names, positions and git diffs' outline, never file contents.",
-		Tools: []string{"code_workspaces", "code_graph_generate", "code_overview", "code_search", "code_file", "code_references", "code_impact", "code_review_guide"},
+		Tools: []string{"code_workspaces", "code_graph_generate", "code_overview", "code_search", "code_file", "code_references", "code_impact", "code_review_guide", "code_compare_branches"},
 	},
 	{
 		ID: "code_review", Label: "Review comments",

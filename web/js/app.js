@@ -628,6 +628,7 @@ If the \`code_*\` tools are available, use them before exploring by hand:
   plan.
 - **Before you commit**, \`code_review_guide\` on your own branch, and deal with
   what it says to look closer at.
+- **Before you merge**, \`code_compare_branches\` with the branch it goes into.
 - **When you review**, record findings with \`code_comment_add\` so the developer
   sees them in Devtil. When you fix one, \`code_comment_resolve\` it and say how.
   Do not resolve a comment you only disagree with.

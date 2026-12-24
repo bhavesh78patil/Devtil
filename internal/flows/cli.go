@@ -283,7 +283,7 @@ func codexHome(bin string) string {
 // them.
 func (e *Engine) private() []string {
 	data := filepath.Dir(e.dir)
-	out := []string{filepath.Join(data, "state.json"), filepath.Join(data, "state.json.bak"), filepath.Join(data, "devtil.log"), e.runDir()}
+	out := []string{filepath.Join(data, "state.json"), filepath.Join(data, "state.json.bak"), filepath.Join(data, "devtil.log"), e.runDir(), e.jiraFile()}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return out

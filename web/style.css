@@ -2059,5 +2059,7 @@ button.fl-node { cursor: pointer; }
 .fl-out { font-size: 13px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
 .fl-log { max-height: 320px; overflow: auto; white-space: pre-wrap; font-size: 11.5px; }
 .fl-dialog { display: flex; flex-direction: column; gap: 12px; width: min(520px, 92vw); }
+.fl-ticket { font-size: 12.5px; color: var(--text); text-decoration: none; padding: 4px 10px; border: 1px solid var(--border-strong); border-radius: var(--radius-btn); }
+.fl-ticket b { color: var(--accent); }
 .ag-flows-link { margin-bottom: 8px; }
 @media (max-width: 980px) { .fl-edit { grid-template-columns: minmax(0, 1fr); } }

@@ -9,39 +9,57 @@
 window.DevtilFlows = (() => {
   const { el, api, confirmDialog, promptDialog, copyText, setStatus } = Devtil;
 
-  const READ = "code-reviewer", SEC = "security-reviewer", ARC = "architecture-reviewer", TST = "test-reviewer", PRF = "performance-reliability-reviewer", FIX = "review-fixer";
+  const READ = "code-reviewer", SEC = "security-reviewer", ARC = "architecture-reviewer", TST = "test-reviewer", PRF = "performance-reliability-reviewer", REQ = "requirements-reviewer", STD = "standards-reviewer", FIX = "review-fixer";
   const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
   const summary = (after) => ({
     id: "summary", name: "Verdict", after, access: "read", always: true,
-    task: `Combine the results of the earlier steps into one verdict.
+    ticket: true,
+    task: `Combine the results of the earlier steps into one verdict, in Markdown, short enough that people read it.
 
-- Start with one sentence: ready to merge or not, and why.
-- List the must-fix findings with path:line. Merge duplicates and drop anything the changes clearly disprove.
-- One line per reviewer. Name any that failed or could not check something.
+1. One sentence: ready to merge or not, and why.
+2. **Must fix**: the findings with path:line. Merge duplicates and drop anything the changes clearly disprove.
+3. **Requirements**: the table from the requirements step. Name the ticket, or say that none was read.
+4. **Impact**: what merging does to the target branch and who has to know. Name callers that break.
+5. **Parity**: what worked before and no longer does, or "nothing lost".
+6. **Standards**: one line, plus the broken rules if there are any.
+7. **Not checked**: steps that failed, tests nobody ran, checks that are red or still going.
 
-Do not add findings of your own, and do not file comments.`,
+Leave out a heading that no step covered. Do not quote the ticket at length. Do not add findings of your own, and do not file comments.`,
   });
-  const review = (id, name, agent) => ({ id, name, agent, access: "read", diff: true });
+  const review = (id, name, agent, more) => ({ id, name, agent, access: "read", diff: true, ...more });
+
+  // The whole review: what was asked, what merging does, the project's rules.
+  const FULL = [
+    review("requirements", "Requirements and parity", REQ, { ticket: true, impact: true, task: "Check this change against its ticket and the pull request, requirement by requirement, and make sure nothing that worked before is lost. The impact section lists what was removed or changed." }),
+    review("code", "Code review", READ, { ticket: true, impact: true }),
+    review("impact", "Impact on the target branch", ARC, { impact: true, task: `Work out what merging this would do to the branch it goes into, as well as your usual review.
+
+- Start from the impact section. Confirm each changed signature or removal by reading its callers, those on the target branch first: the ones added there after this branch started will merge cleanly and then break.
+- For files changed on both sides, check whether the two changes still make sense together.
+- Follow the change out to APIs, events, stored data, configuration and other modules. Say who is affected and what they would notice.
+- Begin your answer with the affected areas, each with its risk (high, medium, low) and the reason.` }),
+    review("standards", "Coding standards", STD, { standards: true }),
+    review("security", "Security review", SEC),
+  ];
 
   // Ready to use. "agents" are added from the review team if they are missing.
   const TEMPLATES = [
     {
       key: "pr", name: "Review new pull requests", trigger: { kind: "pr", every: 10 },
-      description: "Checks GitHub every 10 minutes. When a pull request is opened or gets new commits, two reviewers read it and a third step gives the verdict.",
-      agents: [READ, SEC], steps: [review("code", "Code review", READ), review("security", "Security review", SEC), summary(["code", "security"])],
+      description: "Checks GitHub every 10 minutes. Reviews each new or changed pull request end to end: Jira ticket, feature parity, code, impact on the target branch, coding standards and security. Then comments on it.",
+      postToPR: true, agents: [REQ, READ, ARC, STD, SEC], steps: [...FULL, summary(FULL.map((s) => s.id))],
     },
     {
       key: "team", name: "Full branch review", trigger: { kind: "manual" },
-      description: "The whole review team looks at the branch you are on, side by side, then one verdict.",
-      agents: [READ, SEC, ARC, TST, PRF],
-      steps: [review("code", "Code review", READ), review("security", "Security review", SEC), review("architecture", "Architecture review", ARC),
-        review("tests", "Test review", TST), review("performance", "Performance review", PRF), summary(["code", "security", "architecture", "tests", "performance"])],
+      description: "The same end-to-end review for the branch you are on, before you open a pull request, plus tests and performance.",
+      agents: [REQ, READ, ARC, STD, SEC, TST, PRF],
+      steps: [...FULL, review("tests", "Test review", TST, { impact: true }), review("performance", "Performance review", PRF), summary([...FULL.map((s) => s.id), "tests", "performance"])],
     },
     {
       key: "fix", name: "Review, then fix", trigger: { kind: "manual" },
       description: "Reviews the branch, waits for your go-ahead, then fixes the open comments on a new branch and reviews the fix.",
       agents: [READ, FIX],
-      steps: [review("review", "Review", READ),
+      steps: [review("review", "Review", READ, { ticket: true, impact: true }),
         { id: "fix", name: "Fix the comments", agent: FIX, access: "edit", after: ["review"], approve: true, ifOpen: true, commands: [] },
         { ...review("check", "Check the fix", READ), after: ["fix"], task: "Review the fix that the earlier step made. Say whether it solves what it was meant to, and whether it broke anything." }],
     },
@@ -50,12 +68,12 @@ Do not add findings of your own, and do not file comments.`,
       description: "You say what you want. One step plans it from the code graph, you approve the plan, another builds it on a new branch, a third reviews it.",
       agents: [READ],
       steps: [
-        { id: "plan", name: "Plan", access: "read", task: `Plan the change the developer asked for. Do not write the code.
+        { id: "plan", name: "Plan", access: "read", ticket: true, standards: true, task: `Plan the change the developer asked for. Do not write the code.
 
 - Find the code involved with code_overview and code_search, read it, and size the change with code_impact and code_references.
 - Give the approach and the alternative you rejected, the files to change in order, the callers affected, the tests to add, and open questions.` },
-        { id: "build", name: "Build", access: "edit", after: ["plan"], approve: true, commands: [], timeout: 45, task: "Carry out the plan from the earlier step. Keep to its scope, follow the style of the code around it, and add the tests it names. Finish with what you changed and what you could not check." },
-        { ...review("review", "Review", READ), after: ["build"] }],
+        { id: "build", name: "Build", access: "edit", after: ["plan"], approve: true, commands: [], timeout: 45, standards: true, task: "Carry out the plan from the earlier step. Keep to its scope, follow the style of the code around it, and add the tests it names. Finish with what you changed and what you could not check." },
+        { ...review("review", "Review", READ, { impact: true }), after: ["build"] }],
     },
     {
       key: "daily", name: "Morning health check", trigger: { kind: "daily", at: "08:40", days: [1, 2, 3, 4, 5] },
@@ -79,6 +97,7 @@ Do not add findings of your own, and do not file comments.`,
   let runData = null;
   let openLog = {};      // step id -> shown
   let memories = null;
+  let jira = null;
   let timer = null;
   let root = null;
 
@@ -152,7 +171,7 @@ Do not add findings of your own, and do not file comments.`,
   }
 
   function tabs() {
-    return el("div", { class: "subtabs" }, [["flows", "Workflows"], ["runs", "Runs"], ["clis", "CLIs"], ["memory", "Team memory"]].map(([id, label]) =>
+    return el("div", { class: "subtabs" }, [["flows", "Workflows"], ["runs", "Runs"], ["clis", "CLIs & Jira"], ["memory", "Team memory"]].map(([id, label]) =>
       el("button", { class: tab === id ? "active" : "", text: label, onclick: () => go(id) })));
   }
 
@@ -170,8 +189,8 @@ Do not add findings of your own, and do not file comments.`,
     const found = (clis || []).filter((c) => c.found);
     const out = [];
     if (clis && !found.length) out.push(el("div", { class: "ag-tip" }, [
-      el("p", { text: "No coding CLI was found on this computer. Install one, such as Claude Code or Codex, and sign in to it once. If you have one already, give its path under CLIs." }),
-      el("button", { class: "btn", text: "Open CLIs", onclick: () => go("clis") })]));
+      el("p", { text: "No coding CLI was found on this computer. Install one, such as Claude Code or Codex, and sign in to it once. If you have one already, give its path under CLIs & Jira." }),
+      el("button", { class: "btn", text: "Open CLIs & Jira", onclick: () => go("clis") })]));
     if (!spaces.length) out.push(el("div", { class: "ag-tip" }, [el("p", { text: "Workflows work on projects from the Code Graph. Open the Code Graph tool under Workspaces and add your project first." })]));
     if (data.flows.length) out.push(el("section", { class: "home-section" }, [
       el("div", { class: "home-section-head" }, [el("span", { class: "eyebrow", text: "Your workflows" }), data.scheduler ? null : el("span", { class: "chip", text: "Another Devtil window keeps the schedule" })]),
@@ -206,6 +225,9 @@ Do not add findings of your own, and do not file comments.`,
         el("button", { class: "btn primary", text: "▶ Run", onclick: () => runDialog(f, status) }),
       ]),
       f.description ? el("div", { class: "fl-desc", text: f.description }) : null,
+      outdated(f) ? el("div", { class: "toolbar" }, [
+        el("span", { class: "set-note warn", text: "This is the earlier review: no ticket, impact or standards." }),
+        el("button", { class: "btn xs fl-upgrade", text: "Update it", title: "Opens the new steps for you to look over. Schedule, project and CLI stay as they are.", onclick: () => upgrade(f) })]) : null,
       el("div", { class: "fl-chain" }, chain(f.steps)),
       el("div", { class: "ag-card-meta", text: [f.workspace, when(f), f.enabled && t.next ? "next " + clock(t.next) : "", auto && f.enabled ? `${t.today || 0} of ${f.maxPerDay} today` : ""].filter(Boolean).join(" · ") }),
       status,
@@ -242,9 +264,22 @@ Do not add findings of your own, and do not file comments.`,
     return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`;
   };
 
+  // The review workflows as they were first shipped, unless somebody has
+  // changed their steps since.
+  const FIRST = { pr: "code,security,summary", team: "code,security,architecture,tests,performance,summary" };
+  const newer = (f) => TEMPLATES.find((t) => FIRST[t.key] === f.steps.map((s) => s.id).join(",") && !f.steps.some((s) => s.ticket || s.impact || s.standards));
+  const outdated = (f) => !!newer(f);
+
+  async function upgrade(f) {
+    const t = newer(f);
+    try { await ctx.ensureTeam(t.agents); } catch (e) { error = e.message; }
+    // posting is not switched on for a workflow that is already going
+    edit({ ...structuredClone(f), description: "Reviews end to end: Jira ticket, feature parity, code, impact on the target branch, coding standards and security.", steps: structuredClone(t.steps) });
+  }
+
   async function fromTemplate(t) {
     try { await ctx.ensureTeam(t.agents); } catch (e) { error = e.message; }
-    edit({ name: t.name, description: t.description, trigger: { ...t.trigger }, enabled: false, steps: structuredClone(t.steps) });
+    edit({ name: t.name, description: t.description, trigger: { ...t.trigger }, enabled: false, postToPR: !!t.postToPR, steps: structuredClone(t.steps) });
   }
 
   function dialog(title, children, ok, onOk) {
@@ -282,6 +317,7 @@ Do not add findings of your own, and do not file comments.`,
       field("What do you want?", "", input),
       field("Branch", "", branch),
       field("Pull request", "", el("div", { class: "ag-row" }, [pr, load])), note,
+      f.postToPR ? el("div", { class: "set-note warn", text: "On a pull request, this posts the review on GitHub in your name." }) : null,
     ], "Run", () => api("POST", `/api/flows/${f.id}/run`, { input: input.value, branch: branch.value.trim(), pr: Number(pr.value) }));
     if (run) openRun(run.id);
   }
@@ -342,7 +378,7 @@ Do not add findings of your own, and do not file comments.`,
       check("Also from forks", t.forks, (v) => { t.forks = v; }),
       el("div", { class: "set-note", text: "Uses GitHub's gh command with your sign-in. Pull requests that are open already are left alone until they get new commits. Anyone can open one from a fork, so leave that off for public repositories unless you need it." }),
       check("Post the result on the pull request", f.postToPR, (v) => { f.postToPR = v; }),
-      el("div", { class: "set-note", text: "Off, everything stays in Devtil. On, one comment is posted in your name for every run." }));
+      el("div", { class: "set-note", text: "Off, everything stays in Devtil. On, each run posts a review in your name: comments on the lines, and a summary that may say what the ticket asks for. It never approves or blocks. On a public repository Jira is not read, so no ticket can leak." }));
     if (t.kind !== "manual") trig.push(field("At most, per day", "Automatic runs only", text(f.maxPerDay || 20, (v) => { f.maxPerDay = Number(v) || 0; }, { type: "number", min: "1" })),
       check("Turn it on now", f.enabled, (v) => { f.enabled = v; }),
       el("div", { class: "set-note", text: "It runs while Devtil is open. A time missed while it was closed or the computer slept is made up for once." }));
@@ -414,9 +450,13 @@ Do not add findings of your own, and do not file comments.`,
       task,
       others.length ? el("div", { class: "toolbar" }, [el("span", { class: "set-row-help", text: "Starts after:" }), ...others.map((o) =>
         check(o.name || o.id, (s.after || []).includes(o.id), (on) => { s.after = on ? [...(s.after || []), o.id] : (s.after || []).filter((d) => d !== o.id); draw(); }))]) : null,
+      el("div", { class: "toolbar" }, [el("span", { class: "set-row-help", text: "Tell it:" }),
+        check("The changes", s.diff, (v) => { s.diff = v; }, "The branch's diff"),
+        check("What was asked for", s.ticket, (v) => { s.ticket = v; }, "The Jira ticket, the pull request's text and checks, and the commits"),
+        check("Impact on the target", s.impact, (v) => { s.impact = v; }, "What the code graphs of both branches say: broken callers, changes on both sides, new dependencies, removed tests"),
+        check("Coding standards", s.standards, (v) => { s.standards = v; }, "AGENTS.md, CONTRIBUTING.md, style guides and the like, as they were before the change")]),
       el("div", { class: "toolbar" }, [
         check("May edit files", s.access === "edit", (v) => { s.access = v ? "edit" : "read"; if (!v) s.commands = []; draw(); }, "Works on a copy of the repository, on a new branch. Never pushed."),
-        check("Give it the changes", s.diff, (v) => { s.diff = v; }, "Adds the branch's diff to the prompt"),
         check("Ask me first", s.approve, (v) => { s.approve = v; draw(); }, "Waits until you approve"),
         check("Only if comments are open", s.ifOpen, (v) => { s.ifOpen = v; }, "Skipped when the branch has no open must or should comments"),
         check("Even if an earlier step failed", s.always, (v) => { s.always = v; }),
@@ -471,6 +511,8 @@ Do not add findings of your own, and do not file comments.`,
       r.error ? el("div", { class: "set-note warn", text: r.error }) : null,
       el("div", { class: "ag-card-meta", text: [r.pr ? `#${r.pr.number} ${r.pr.title}` : "", r.branch ? `${r.branch} @ ${(r.commit || "").slice(0, 10)}` : "", clock(r.created), took(r.created, r.ended),
         cost >= 0.005 ? `about $${cost.toFixed(2)}` : "", r.posted ? "posted on the pull request" : ""].filter(Boolean).join(" · ") }),
+      (r.tickets || []).length ? el("div", { class: "toolbar" }, r.tickets.map((t) => el("a", { class: "fl-ticket", href: t.url, target: "_blank", rel: "noopener noreferrer" }, [el("b", { text: t.key }), " " + t.title]))) : null,
+      r.noTicket ? el("div", { class: "set-note", text: "Ticket not read: " + r.noTicket + "." }) : null,
       r.workBranch ? el("div", { class: "ag-tip" }, [el("p", { text: `Changes are on the local branch ${r.workBranch}. Nothing was pushed. Look at them with:` }),
         el("div", { class: "toolbar" }, [el("code", { text: `git diff ${(r.commit || "").slice(0, 10)}..${r.workBranch}` }), el("button", { class: "btn xs", text: "Copy", onclick: (e) => copyText(`git diff ${(r.commit || "").slice(0, 10)}..${r.workBranch}`, e.currentTarget) })])]) : null,
       f ? el("div", { class: "fl-chain" }, chain(f.steps.filter((s) => by[s.id]), (s) => ({ cls: by[s.id].status, title: by[s.id].status, onclick: () => document.getElementById("fl-step-" + s.id)?.scrollIntoView({ behavior: "smooth", block: "start" }) }))) : null,
@@ -498,10 +540,45 @@ Do not add findings of your own, and do not file comments.`,
 
   async function saveSettings(s) {
     try { await api("PUT", "/api/clis/settings", s); error = ""; await load(); await loadCLIs(); draw(); return true; } catch (e) {
-      const n = root?.querySelector(".fl-set-status");
+      const n = root?.querySelector("[data-for=settings]");
       if (n) setStatus(n, e.message, "err");
       return false;
     }
+  }
+
+  function jiraCard() {
+    if (!jira) {
+      api("GET", "/api/jira").then((j) => { jira = j; if (tab === "clis" && !draft && !runId) draw(); }).catch((e) => { error = e.message; });
+      return el("div", { class: "set-loading", text: "Loading…" });
+    }
+    const status = el("div", { class: "status-line", "data-for": "jira" });
+    const url = text(jira.url, () => {}, { placeholder: "https://yourteam.atlassian.net" });
+    const email = text(jira.email, () => {}, { placeholder: "you@company.com", autocomplete: "off" });
+    const token = el("input", { type: "password", autocomplete: "off", placeholder: jira.hasToken ? "Saved. Leave empty to keep it" : "" });
+    const projects = text((jira.projects || []).join(", "), () => {}, { placeholder: "Any, e.g. PAY, SHOP" });
+    const put = (b) => api("PUT", "/api/jira", b);
+    return el("div", { class: "fl-card" }, [
+      el("div", { class: "toolbar" }, [el("span", { class: "fl-name", text: "Jira" }), el("span", { class: "chip" + (jira.hasToken ? " ok" : ""), text: jira.hasToken ? "connected" : "not connected" }), el("span", { class: "spacer" }),
+        jira.hasToken ? el("button", { class: "btn xs", text: "Disconnect", onclick: async () => {
+          if (!(await confirmDialog("Remove the Jira connection and its token?", { okLabel: "Remove", danger: true }))) return;
+          await put({ url: "" }); jira = null; draw();
+        } }) : null]),
+      el("div", { class: "set-note", text: "Reviews then read the ticket named in the branch, title, description or commits, with its acceptance criteria and comments. Devtil fetches it: agents get the text, never the token. It only reads." }),
+      el("div", { class: "fl-fields" }, [
+        field("Address", "", url),
+        field("Email", "Leave empty for Jira Data Center", email),
+        field("Token", "Cloud: an API token from your Atlassian account. Data Center: a personal access token.", token),
+        field("Project keys", "If set, pay-12 in small letters counts too, and other keys are ignored.", projects)]),
+      el("div", { class: "toolbar" }, [el("button", { class: "btn fl-jira-save", text: "Save and check", onclick: async (e) => {
+        const b = e.currentTarget; b.disabled = true; setStatus(status, "Asking Jira…", "busy");
+        try {
+          await put({ url: url.value, email: email.value, token: token.value, projects: projects.value.split(",") });
+          const { account } = await api("POST", "/api/jira/test");
+          jira = await api("GET", "/api/jira"); draw();
+          setStatus(root.querySelector("[data-for=jira]"), "Signed in as " + account, "ok");
+        } catch (err) { setStatus(status, err.message, "err"); b.disabled = false; }
+      } })]),
+      status]);
   }
 
   function cliView() {
@@ -509,7 +586,8 @@ Do not add findings of your own, and do not file comments.`,
     if (!clis) return [el("div", { class: "set-loading", text: "Looking for CLIs…" })];
     return [
       el("p", { class: "set-lead", text: "Devtil runs these with the sign-in they already have, so runs count against your own plan. Each gets only the environment variables it needs, works read-only unless a step may edit, and never a flag that skips permissions." }),
-      el("div", { class: "status-line fl-set-status" }),
+      el("div", { class: "status-line", "data-for": "settings" }),
+      jiraCard(),
       el("div", { class: "fl-list" }, clis.map((c) => {
         const status = el("div", { class: "status-line" });
         return el("div", { class: "fl-card" }, [

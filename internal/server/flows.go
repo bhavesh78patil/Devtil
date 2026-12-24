@@ -36,7 +36,7 @@ func (s *Server) openRunEndpoint(sc flows.Scope) (string, func()) {
 	}
 	key := hex.EncodeToString(b)
 	srv := mcp.NewHTTPServer(mcp.Options{Store: s.store, OKFDir: s.okfDir, Agent: sc.Agent, Run: &mcp.RunScope{
-		Name: sc.Name, Workspace: sc.Workspace, Branch: sc.Branch, AllTools: sc.AllTools, NoMemory: sc.NoMemory, Note: sc.Note,
+		Name: sc.Name, Workspace: sc.Workspace, Branch: sc.Branch, Base: sc.Base, AllTools: sc.AllTools, NoMemory: sc.NoMemory, Note: sc.Note,
 	}})
 	s.runEPs.mu.Lock()
 	defer s.runEPs.mu.Unlock()
@@ -185,6 +185,19 @@ func (s *Server) flowRoutes(mux *http.ServeMux) {
 			return nil, err
 		}
 		return ok, s.flows.SaveSettings(in)
+	})
+
+	handle("GET /api/jira", func(r *http.Request) (any, error) { return s.flows.Jira(), nil })
+	handle("PUT /api/jira", func(r *http.Request) (any, error) {
+		var in flows.Jira
+		if err := body(r, &in); err != nil {
+			return nil, err
+		}
+		return ok, s.flows.SaveJira(in)
+	})
+	handle("POST /api/jira/test", func(r *http.Request) (any, error) {
+		who, err := s.flows.TestJira(r.Context())
+		return map[string]any{"account": who}, err
 	})
 
 	handle("GET /api/team/memory", func(r *http.Request) (any, error) {

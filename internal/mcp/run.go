@@ -9,12 +9,14 @@ import (
 
 // RunScope binds a server to one step of a workflow. Nobody watches such a
 // step, so it gets less than the same agent does in a coding tool, where the
-// developer approves each call: only its own branch, and only tools that read,
+// developer approves each call: only its own branch and the
+// one it merges into, and only tools that read,
 // unless the step says otherwise.
 type RunScope struct {
 	Name      string // who its comments are from when it has no agent
 	Workspace string
 	Branch    string
+	Base      string // the branch it merges into; it may look at that one too
 	AllTools  bool
 	NoMemory  bool // may recall but not remember
 	Note      string

@@ -43,6 +43,19 @@ func TestAWorkflowStepGetsLess(t *testing.T) {
 	if out := step.mustCall("code_overview", map[string]any{"branch": "nope", "workspace": "nope"}); !strings.Contains(out, `"branch": "main"`) {
 		t.Errorf("overview: %s", out)
 	}
+	// except the one it merges into, and then only to look
+	based := scope
+	based.Branch, based.Base = "feat", "main"
+	step = newClient(t, Options{Store: st, OKFDir: dir, Agent: "on-call", Run: &based})
+	if out := step.mustCall("code_overview", map[string]any{"branch": "main"}); !strings.Contains(out, `"branch": "main"`) {
+		t.Errorf("target: %s", out)
+	}
+	if out := step.mustCall("code_comments", map[string]any{"branch": "main"}); !strings.Contains(out, `"branch": "feat"`) {
+		t.Errorf("comments: %s", out)
+	}
+	if out := step.mustCall("code_compare_branches", map[string]any{"target": "nope"}); !strings.Contains(out, `"target": "main"`) {
+		t.Errorf("compare: %s", out)
+	}
 	fork := scope
 	fork.NoMemory = true
 	if got := names(newClient(t, Options{Store: st, OKFDir: dir, Agent: "on-call", Run: &fork})); got["memory_write"] {

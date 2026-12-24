@@ -114,11 +114,20 @@ read, such as a pull request, may be written to mislead them. So:
 - **Agent settings in a pull request** (`.claude`, `.mcp.json`, `.codex`, …)
   are set aside, so it cannot configure its own reviewer. Pull requests from
   forks are skipped unless you include them, and cannot write memories.
+  Instruction files that a pull request changes, such as `CLAUDE.md`, are set
+  aside too, and it is judged by the standards from before it.
+- **Jira is read by Devtil, not by agents.** They get the ticket's text and
+  never the token, which is kept in `<data dir>/flows/jira.json`, in plain text
+  and readable only by you. Devtil only reads from Jira, only over https.
+  Tickets are not looked up for pull requests from forks, whose authors could
+  name any ticket, nor when the result is posted on a public repository.
 - **Secrets are masked** in the changes given to an agent, in logs and in
   results. Agents cannot create or change workflows.
 
 What this does not cover:
 
+- **A posted review can repeat what a ticket says** to everyone who can see
+  the pull request, and the CLI's provider receives the ticket's text.
 - **How well a CLI is confined is up to the CLI.** Claude Code is kept to
   its folder. So is Codex in a reading step; in an editing one it can read the
   rest of the disk, except places known to hold keys and passwords. The others

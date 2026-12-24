@@ -38,9 +38,11 @@ type target struct {
 	branch string // what the code graph calls the branch being looked at
 	commit string
 	base   string // commit the changes are measured from
-	work   string // branch created for edits
-	owned  bool   // dir is a worktree Devtil made
-	strip  []string
+	// baseRef is the branch it goes into, by the name the code graph uses.
+	baseRef string
+	work    string // branch created for edits
+	owned   bool   // dir is a worktree Devtil made
+	strip   []string
 }
 
 // git runs git for Devtil itself. The developer's hooks do not run on
@@ -181,7 +183,7 @@ func (e *Engine) prepare(ctx context.Context, r *Run, f Flow) (*target, error) {
 			"+refs/heads/"+r.PR.Base+":"+base); err != nil {
 			return nil, err
 		}
-		rev = "refs/remotes/" + t.branch
+		rev, t.baseRef = "refs/remotes/"+t.branch, remote+"/"+r.PR.Base
 		if mb, err := e.git(ctx, repo, "merge-base", base, rev); err == nil {
 			t.base = strings.TrimSpace(mb)
 		}
@@ -211,7 +213,9 @@ func (e *Engine) prepare(ctx context.Context, r *Run, f Flow) (*target, error) {
 	if t.base == "" {
 		if b := codegraph.DefaultBase(repo, t.commit); b != "" {
 			if mb, err := e.git(ctx, repo, "merge-base", b, t.commit); err == nil {
-				t.base = strings.TrimSpace(mb)
+				if t.base = strings.TrimSpace(mb); t.base != t.commit {
+					t.baseRef = b
+				}
 			}
 		}
 	}
@@ -234,7 +238,19 @@ func (e *Engine) prepare(ctx context.Context, r *Run, f Flow) (*target, error) {
 		return nil, err
 	}
 	if r.PR != nil {
-		for _, p := range agentConfig {
+		config := append([]string{}, agentConfig...)
+		// The CLIs also obey instruction files. Those the project had before
+		// are its own; one that this pull request changes is not, yet.
+		out, err := e.git(ctx, repo, "diff", "--name-only", "--no-renames", "--diff-filter=d", "-z", t.base, t.commit)
+		if err != nil {
+			return t, err
+		}
+		for _, p := range strings.Split(out, "\x00") {
+			if reInstructions.MatchString(p) {
+				config = append(config, p)
+			}
+		}
+		for _, p := range config {
 			full := filepath.Join(t.dir, filepath.FromSlash(p))
 			// a parent that is a link could lead out of the worktree
 			if fi, err := os.Lstat(filepath.Dir(full)); err != nil || !fi.IsDir() {

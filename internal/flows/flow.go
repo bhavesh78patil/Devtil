@@ -68,12 +68,16 @@ type Step struct {
 	// Commands the step may run without being asked, e.g. "go test". Only
 	// for steps that edit.
 	Commands []string `json:"commands,omitempty"`
-	Diff     bool     `json:"diff,omitempty"`     // include the branch's changes
-	Approve  bool     `json:"approve,omitempty"`  // wait for the developer first
-	IfOpen   bool     `json:"ifOpen,omitempty"`   // only with open must/should comments
-	Always   bool     `json:"always,omitempty"`   // run even if an earlier step failed
-	AllTools bool     `json:"allTools,omitempty"` // also the agent's tools that change things
-	Timeout  int      `json:"timeout,omitempty"`  // minutes
+	Diff     bool     `json:"diff,omitempty"` // include the branch's changes
+	// What else Devtil works out and tells the step.
+	Ticket    bool `json:"ticket,omitempty"`    // pull request text, commits, checks and Jira tickets
+	Impact    bool `json:"impact,omitempty"`    // the code graph against the target branch
+	Standards bool `json:"standards,omitempty"` // the project's written rules
+	Approve   bool `json:"approve,omitempty"`   // wait for the developer first
+	IfOpen    bool `json:"ifOpen,omitempty"`    // only with open must/should comments
+	Always    bool `json:"always,omitempty"`    // run even if an earlier step failed
+	AllTools  bool `json:"allTools,omitempty"`  // also the agent's tools that change things
+	Timeout   int  `json:"timeout,omitempty"`   // minutes
 }
 
 // Flow is a workflow.

@@ -63,11 +63,17 @@ type Run struct {
 	Branch    string `json:"branch,omitempty"`
 	Commit    string `json:"commit,omitempty"`
 	// WorkBranch holds what the run changed, if anything.
-	WorkBranch string    `json:"workBranch,omitempty"`
-	Input      string    `json:"input,omitempty"`
-	Posted     bool      `json:"posted,omitempty"`
-	Error      string    `json:"error,omitempty"`
-	Steps      []StepRun `json:"steps"`
+	WorkBranch string `json:"workBranch,omitempty"`
+	Input      string `json:"input,omitempty"`
+	Posted     bool   `json:"posted,omitempty"`
+	// PostedComments are the review comments this run put on the pull
+	// request, so that the next one does not repeat them.
+	PostedComments []string `json:"postedComments,omitempty"`
+	// Tickets were read for this run; NoTicket says why one was not.
+	Tickets  []Ticket  `json:"tickets,omitempty"`
+	NoTicket string    `json:"noTicket,omitempty"`
+	Error    string    `json:"error,omitempty"`
+	Steps    []StepRun `json:"steps"`
 }
 
 func (r *Run) over() bool { return r.Status != Running && r.Status != Waiting && r.Status != Pending }
@@ -78,6 +84,7 @@ type Scope struct {
 	Name      string // who comments are from when there is no agent
 	Workspace string
 	Branch    string
+	Base      string // what the branch merges into
 	AllTools  bool   // include tools that change things
 	NoMemory  bool   // may recall but not remember
 	Note      string // added to the note of a comment it resolves
@@ -415,7 +422,7 @@ func (e *Engine) execute(ctx context.Context, a *active) {
 		e.release(t)
 	}
 	if ctx.Err() == nil && f.PostToPR && r.PR != nil {
-		if err := e.post(ctx, a, x.branch); err != nil {
+		if err := e.post(ctx, x); err != nil {
 			e.finish(a, fmt.Errorf("the review was not posted: %w", err))
 			return
 		}
@@ -462,9 +469,52 @@ type execution struct {
 	t *target
 	// files is held by one editing step, or by any number that read.
 	files sync.RWMutex
+	// what every step is told alike, worked out when the first one asks
+	known    sync.Mutex
+	purpose  *string
+	rules    *string
+	impacted map[string]string // by branch
 	// branch is what reading steps look at: the source, until something has
 	// been changed. Guarded by files.
 	branch string
+}
+
+// base is the branch the changes are compared with: where a pull request goes,
+// or for a fix the branch it started from.
+func (x *execution) base() string {
+	switch {
+	case x.branch == x.t.branch:
+		return x.t.baseRef
+	case x.t.branch == "HEAD":
+		return ""
+	}
+	return x.t.branch
+}
+
+// tell adds what the step asked to be told.
+func (x *execution) tell(ctx context.Context, s Step, in *promptInput) {
+	x.known.Lock()
+	defer x.known.Unlock()
+	if s.Ticket {
+		if x.purpose == nil {
+			p := x.e.purpose(ctx, x.a, x.t)
+			x.purpose = &p
+		}
+		in.purpose = *x.purpose
+	}
+	if s.Standards {
+		if x.rules == nil {
+			p := x.e.standards(ctx, x.t)
+			x.rules = &p
+		}
+		in.standards = *x.rules
+	}
+	if s.Impact {
+		if _, ok := x.impacted[x.branch]; !ok {
+			x.impacted = map[string]string{x.branch: x.e.impact(x.a.run.Workspace, x.branch, x.base())}
+		}
+		in.impact = x.impacted[x.branch]
+	}
 }
 
 func (x *execution) step(ctx context.Context, i int, s Step) {
@@ -589,7 +639,7 @@ func (x *execution) call(ctx context.Context, i int, s Step, prior []StepRun) (r
 	fork := r.PR != nil && r.PR.Fork
 	url := ""
 	if t.mcp {
-		sc := Scope{Agent: s.Agent, Name: s.Name, Workspace: r.Workspace, Branch: x.branch, AllTools: s.AllTools, NoMemory: fork}
+		sc := Scope{Agent: s.Agent, Name: s.Name, Workspace: r.Workspace, Branch: x.branch, Base: x.base(), AllTools: s.AllTools, NoMemory: fork}
 		if x.t.work != "" {
 			sc.Note = "on branch " + x.t.work
 		}
@@ -606,6 +656,8 @@ func (x *execution) call(ctx context.Context, i int, s Step, prior []StepRun) (r
 	if s.Diff {
 		in.diff = e.diff(ctx, x.t)
 	}
+	in.base = x.base()
+	x.tell(ctx, s, &in)
 	logDir := filepath.Join(e.runDir(), r.ID)
 	if err := os.MkdirAll(logDir, 0o700); err != nil {
 		return res, "", err
@@ -630,6 +682,9 @@ func (x *execution) call(ctx context.Context, i int, s Step, prior []StepRun) (r
 			if x.branch != x.t.work {
 				x.branch, x.t.base = x.t.work, x.t.commit
 			}
+			x.known.Lock()
+			x.impacted = nil
+			x.known.Unlock()
 			notes = append(notes, "Changes are on "+x.t.work+".")
 		} else if cerr == nil {
 			notes = append(notes, "It changed no files.")
@@ -717,63 +772,6 @@ func (e *Engine) openComments(ws, branch string) (int, error) {
 		}
 	}
 	return n, err
-}
-
-// post adds one comment to the pull request, if the workflow says so.
-func (e *Engine) post(ctx context.Context, a *active, branch string) error {
-	g, err := e.graph(a.run.Workspace, branch)
-	if err != nil {
-		return err
-	}
-	list, _, err := e.code.Comments(g, codegraph.CommentFilter{})
-	if err != nil {
-		return err
-	}
-	needed := map[string]bool{}
-	for _, s := range a.flow.Steps {
-		for _, d := range s.After {
-			needed[d] = true
-		}
-	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "### %s\n\n", a.flow.Name)
-	e.mu.Lock()
-	r := copyRun(a.run)
-	e.mu.Unlock()
-	said := false
-	for _, s := range r.Steps {
-		if s.Status == Done && !needed[s.ID] && s.Output != "" { // the last word, not every step's
-			b.WriteString(clipText(s.Output, 12_000) + "\n\n")
-			said = true
-		}
-	}
-	if len(list) > 0 {
-		b.WriteString("| | Where | What |\n|---|---|---|\n")
-		cell := func(s string) string { return strings.NewReplacer("|", "\\|", "\n", " ", "\r", " ").Replace(s) }
-		for i, c := range list {
-			if i == 60 {
-				fmt.Fprintf(&b, "\n%d more in Devtil.\n", len(list)-i)
-				break
-			}
-			where := c.Path
-			if c.Line > 0 {
-				where = fmt.Sprintf("%s:%d", c.Path, c.Line)
-			}
-			fmt.Fprintf(&b, "| **%s** | `%s` | **%s** %s |\n", c.Severity, cell(where), cell(c.Title), cell(clipText(c.Body, 600)))
-		}
-		said = true
-	}
-	if !said {
-		return nil // every step failed: nothing worth telling the author
-	}
-	fmt.Fprintf(&b, "\n_Reviewed %s by AI agents, run by [Devtil](https://github.com/bhavesh78patil/devtil)._\n", short(r.Commit))
-	// an @name would notify somebody
-	body := codegraph.MaskSecrets(strings.ReplaceAll(b.String(), "@", "@\u200b"))
-	if _, err := e.gh(ctx, r.Repo, clipText(body, 60_000), "pr", "comment", r.PR.URL, "--body-file", "-"); err != nil {
-		return err
-	}
-	e.update(a, func(r *Run) { r.Posted = true })
-	return nil
 }
 
 // Cancel stops a run and the CLIs it started.

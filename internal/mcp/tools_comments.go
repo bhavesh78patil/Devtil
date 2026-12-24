@@ -77,7 +77,7 @@ func (s *Server) registerCodeComments() {
 			if err != nil {
 				return nil, err
 			}
-			g, err := s.codeGraph(a, false)
+			g, err := s.commentGraph(a)
 			if err != nil {
 				return nil, err
 			}
@@ -107,7 +107,7 @@ func (s *Server) registerCodeComments() {
 			if err != nil {
 				return nil, err
 			}
-			g, err := s.codeGraph(a, false)
+			g, err := s.commentGraph(a)
 			if err != nil {
 				return nil, err
 			}
