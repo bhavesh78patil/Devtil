@@ -916,9 +916,20 @@ still a delete.`;
         render();
       });
       const unrestricted = m.kubeExec === "unrestricted";
+      const sshSel = el("select", { class: "set-env" }, [
+        el("option", { value: "readonly", text: "Read-only commands" }),
+        el("option", { value: "unrestricted", text: "Unrestricted" }),
+      ]);
+      sshSel.value = m.sshExec === "unrestricted" ? "unrestricted" : "readonly";
+      sshSel.addEventListener("change", () => {
+        if (sshSel.value === "unrestricted") m.sshExec = "unrestricted";
+        else delete m.sshExec;
+        save();
+        render();
+      });
       sections.push(el("section", { class: "set-section" }, [
         el("h3", { text: "Guardrails" }),
-        el("p", { class: "set-lead", text: "Stops an agent from reading secrets out of a pod or changing what runs there. These apply to agents over MCP only — your own Kube Console is not restricted." }),
+        el("p", { class: "set-lead", text: "Stops an agent from reading secrets or changing what runs on your systems. These apply to agents over MCP only: your own Kube Console and SSH tool are not restricted." }),
         settingsRow(
           "kube_exec commands",
           unrestricted
@@ -927,8 +938,15 @@ still a delete.`;
           execSel
         ),
         settingsRow(
-          "Mask credentials in output",
-          "Passwords, tokens, API keys, JWTs, private keys and URL passwords in kube logs and exec output are replaced with [REDACTED] before the agent sees them.",
+          "ssh_exec commands",
+          m.sshExec === "unrestricted"
+            ? "Any command runs as written, except on connections labelled production. An agent could read keys and the environment, or change the machine."
+            : "The same read-only commands, plus journalctl and systemctl status. Key files, .env and other places that hold secrets are refused, for sftp_read too.",
+          sshSel
+        ),
+        settingsRow(
+          "Mask credentials in answers",
+          "Passwords, tokens, keys, cookies and private keys are replaced with [REDACTED] in everything a tool returns, by field, column or header name and by shape. Credentials you saved in Devtil are always masked, whatever you choose here.",
           checkbox(m.redactSecrets !== false, (on) => {
             if (on) delete m.redactSecrets;
             else m.redactSecrets = false;

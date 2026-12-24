@@ -32,7 +32,7 @@ import (
 // GuardError is a refusal with the reason, so the agent can adjust.
 type GuardError struct{ Reason string }
 
-func (e *GuardError) Error() string { return "blocked by Devtil's kube guardrails: " + e.Reason }
+func (e *GuardError) Error() string { return "blocked by Devtil's guardrails: " + e.Reason }
 
 func refuse(format string, a ...any) error { return &GuardError{Reason: fmt.Sprintf(format, a...)} }
 
@@ -81,6 +81,47 @@ func AllowedCommands() []string {
 // are sensitive in this particular pod — its Secret and token mounts.
 type Guard struct {
 	Extra []string
+	// Host is set for a machine reached over SSH rather than a pod, where
+	// services and their journal may be looked at too.
+	Host bool
+}
+
+var hostCommands = map[string]func(args []string) error{"journalctl": journalArgs, "systemctl": systemctlArgs}
+
+func journalArgs(args []string) error {
+	for _, a := range args {
+		if name, _, _ := strings.Cut(a, "="); strings.HasPrefix(name, "--") {
+			switch name {
+			case "--unit", "--user-unit", "--since", "--until", "--lines", "--priority", "--grep", "--output", "--reverse", "--boot", "--no-pager", "--identifier", "--dmesg", "--utc", "--catalog", "--quiet", "--list-boots":
+				continue
+			}
+			return refuse("journalctl %s is not allowed: it may write, never end or read other files", name)
+		} else if strings.HasPrefix(a, "-") && strings.ContainsAny(strings.SplitN(a, "=", 2)[0], "fDmM") {
+			return refuse("journalctl %s is not allowed: it may never end or read other files", a)
+		}
+	}
+	return nil
+}
+
+func systemctlArgs(args []string) error {
+	for _, a := range args {
+		if strings.HasPrefix(a, "-") {
+			switch name, _, _ := strings.Cut(a, "="); name {
+			case "--no-pager", "--all", "-a", "--failed", "--type", "--state", "--lines", "--user", "--full", "-l", "--no-legend":
+				continue
+			}
+			return refuse("systemctl %s is not allowed", a)
+		}
+	}
+	verb := ""
+	if p := positional(args); len(p) > 0 {
+		verb = p[0]
+	}
+	switch verb {
+	case "", "status", "is-active", "is-enabled", "is-failed", "list-units", "list-timers", "list-sockets", "list-unit-files":
+		return nil
+	}
+	return refuse("systemctl %s is not allowed: only status, is-active, is-enabled, is-failed and the list commands are (show and cat print the environment)", verb)
 }
 
 // CheckCommand parses a shell command line, refuses anything outside the
@@ -101,6 +142,9 @@ func (g Guard) CheckCommand(line string) (string, error) {
 			name = path.Base(name) // /bin/cat is cat
 		}
 		check, ok := readOnlyCommands[name]
+		if !ok && g.Host {
+			check, ok = hostCommands[name]
+		}
 		if !ok {
 			return "", refuse("%q is not on the read-only command list (%s). Commands that write files, signal or kill processes, start shells or print the environment are not allowed", words[0], strings.Join(AllowedCommands(), ", "))
 		}

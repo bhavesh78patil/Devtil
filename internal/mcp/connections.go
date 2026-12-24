@@ -319,6 +319,9 @@ func (s *Server) resolve(toolType string, a Args, inlineKeys []string) (resolved
 		res = picked
 	}
 
+	if err := keepAtHome(toolType, a, inlineKeys, res); err != nil {
+		return res, err
+	}
 	for _, k := range inlineKeys {
 		if a.Has(k) {
 			res.Fields[k] = a.Raw(k)
@@ -331,6 +334,52 @@ func (s *Server) resolve(toolType string, a Args, inlineKeys []string) (resolved
 		res.Env = a.policy.EnvOf(toolType, res.Name)
 	}
 	return res, nil
+}
+
+// keepAtHome stops a call from sending a saved credential to a host the
+// developer did not save it for, or over a connection made less safe.
+func keepAtHome(toolType string, a Args, inlineKeys []string, r resolved) error {
+	if toolType == "kube" && a.Has("server") && !a.Has("token") {
+		// kubectl would send that server the credentials of the kubeconfig
+		if s, _ := r.Fields["server"].(string); r.Name == "" || !sameValue(s, a.Raw("server")) {
+			return fmt.Errorf(`"server" needs its own "token": without one, kubectl would send it the credentials of another cluster. Use a saved connection or a context instead`)
+		}
+	}
+	if r.Name == "" {
+		return nil
+	}
+	holds := false
+	collect(r.Fields, func(_, _ string) { holds = true })
+	if !holds {
+		return nil
+	}
+	for _, k := range inlineKeys {
+		if !a.Has(k) {
+			continue
+		}
+		switch k {
+		case "brokers", "baseUrl", "hosts", "url", "server", "host", "sshHost", "port", "sshPort":
+			if sameValue(r.Fields[k], a.Raw(k)) {
+				continue
+			}
+		case "insecure":
+			if saved := (Args{m: r.Fields}).Bool(k, false); saved || !a.Bool(k, false) {
+				continue
+			}
+		case "tls":
+			if saved := (Args{m: r.Fields}).Bool(k, false); !saved || a.Bool(k, false) {
+				continue
+			}
+		default:
+			continue
+		}
+		return fmt.Errorf(`%q cannot be changed on the saved connection %q: its password would go somewhere the developer did not save it for. Leave it out, or leave out "connection" and pass every field yourself`, k, r.Name)
+	}
+	return nil
+}
+
+func sameValue(saved, given any) bool {
+	return strings.TrimSpace(Args{m: map[string]any{"v": saved}}.Str("v")) == strings.TrimSpace(Args{m: map[string]any{"v": given}}.Str("v"))
 }
 
 // autoSelect handles the case where the agent named nothing. It either finds

@@ -53,7 +53,7 @@ func (s *Server) agentMCP(w http.ResponseWriter, r *http.Request) {
 	}
 	srv, ok := s.agentEPs.m[slug]
 	if !ok {
-		srv = mcp.NewHTTPServer(mcp.Options{Store: s.store, OKFDir: s.okfDir, Agent: slug})
+		srv = mcp.NewHTTPServer(mcp.Options{Store: s.store, OKFDir: s.okfDir, Agent: slug, Secrets: s.secrets, Ports: s.ports})
 		s.agentEPs.m[slug] = srv
 	}
 	s.agentEPs.mu.Unlock()

@@ -9,10 +9,13 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"net/http/httptrace"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/bhavesh78patil/devtil/internal/logging"
@@ -25,6 +28,9 @@ type Request struct {
 	Body      string            `json:"body"`
 	TimeoutMs int               `json:"timeoutMs"`
 	Insecure  bool              `json:"insecure"` // skip TLS verification (dev servers)
+	// Allow, if set, is asked about every address before it is connected to,
+	// after names are looked up and again for each redirect.
+	Allow func(host string, port int) error `json:"-"`
 }
 
 type Response struct {
@@ -224,7 +230,48 @@ func Do(pr Request) (*Response, error) {
 	if pr.Insecure {
 		transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
 	}
-	client := &http.Client{Timeout: timeout, Transport: transport}
+	if pr.Allow != nil {
+		check := func(addr string) error {
+			host, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return err
+			}
+			n, _ := strconv.Atoi(port)
+			return pr.Allow(host, n)
+		}
+		d := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second,
+			Control: func(_, addr string, _ syscall.RawConn) error { return check(addr) }}
+		transport.DialContext = d.DialContext
+		// a proxy does the looking up and connecting itself
+		if err := pr.Allow(req.URL.Hostname(), 0); err != nil {
+			return nil, err
+		}
+	}
+	client := &http.Client{Timeout: timeout, Transport: transport, CheckRedirect: func(next *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		if pr.Allow != nil {
+			if err := pr.Allow(next.URL.Hostname(), 0); err != nil {
+				return err
+			}
+		}
+		if next.URL.Host != via[0].URL.Host || (via[0].URL.Scheme == "https" && next.URL.Scheme != "https") {
+			// Go only holds back Authorization and cookies. A key can be in
+			// any header, and was meant for the first host.
+			for k := range next.Header {
+				switch k {
+				case "Accept", "Accept-Language", "Content-Type", "User-Agent", "Referer":
+				default:
+					next.Header.Del(k)
+				}
+			}
+			if r := next.Header.Get("Referer"); strings.Contains(r, "?") {
+				next.Header.Del("Referer")
+			}
+		}
+		return nil
+	}}
 
 	logURL := *req.URL
 	logURL.RawQuery = "" // query strings can carry tokens

@@ -87,6 +87,12 @@ type Options struct {
 	// Flows lets the main endpoint list and start workflows. Nil where there
 	// is no engine to run them, such as on stdio.
 	Flows FlowRunner
+	// Secrets are credentials Devtil keeps outside the state file. They never
+	// leave in an answer.
+	Secrets func() []string
+	// Ports are the ones Devtil's own API may be on. Agents cannot call it:
+	// it is how the UI reads every saved credential and sets their limits.
+	Ports func() []int
 }
 
 // Server speaks MCP over a reader/writer pair.
@@ -99,6 +105,8 @@ type Server struct {
 	agent    string
 	run      *RunScope
 	flows    FlowRunner
+	secrets  func() []string
+	ports    func() []int
 	sessions *sessions // Streamable HTTP transport only
 
 	mu    sync.Mutex // serialises writes; one JSON message per line
@@ -109,7 +117,7 @@ type Server struct {
 // NewServer builds a server with the full Devtil tool set registered, reading
 // and writing MCP over the given stream pair (the stdio transport).
 func NewServer(in io.Reader, out io.Writer, opt Options) *Server {
-	s := &Server{in: in, out: out, store: opt.Store, okfDir: opt.OKFDir, agent: opt.Agent, run: opt.Run, flows: opt.Flows,
+	s := &Server{in: in, out: out, store: opt.Store, okfDir: opt.OKFDir, agent: opt.Agent, run: opt.Run, flows: opt.Flows, secrets: opt.Secrets, ports: opt.Ports,
 		tools: map[string]*Tool{}, sessions: newSessions()}
 	s.registerAll()
 	return s
@@ -166,6 +174,21 @@ func (s *Server) handleLine(line []byte) {
 }
 
 func (s *Server) dispatch(req request, policy Policy) (any, *rpcError) {
+	out, rpcErr := s.route(req, policy)
+	switch req.Method {
+	case "initialize", "prompts/get", "prompts/list": // agents' instructions and memories
+		m := s.masker()
+		out = m.value(out, func(v any) any {
+			if !policy.redactSecrets() {
+				return m.onlySaved(v)
+			}
+			return m.walk(v, false, 0)
+		})
+	}
+	return out, rpcErr
+}
+
+func (s *Server) route(req request, policy Policy) (any, *rpcError) {
 	switch req.Method {
 	case "initialize":
 		return s.initialize(req.Params), nil

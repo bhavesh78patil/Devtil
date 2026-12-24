@@ -3,7 +3,9 @@ package mcp
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
 	"strings"
 
 	"github.com/bhavesh78patil/devtil/internal/clients"
@@ -23,7 +25,7 @@ func connectionArg(what string) map[string]any {
 		"connection": str("Name of a saved " + what + " connection (call devtil_connections to list them). " +
 			"Omit it only when you are certain which system is meant: devtil will use the developer's default, " +
 			"or the single connection if there is only one, and will otherwise refuse and ask you to pick. " +
-			"Inline fields below override individual values."),
+			"Inline fields below override individual values, except where it connects to."),
 	}
 }
 
@@ -129,6 +131,7 @@ func (s *Server) registerInfra() {
 				Body:      a.Str("body"),
 				TimeoutMs: a.Int("timeoutMs", 0),
 				Insecure:  a.Bool("insecure", false),
+				Allow:     s.mayDial,
 			})
 			if err != nil {
 				return nil, err
@@ -459,6 +462,7 @@ func (s *Server) registerElastic() {
 				Headers:  headers,
 				Body:     a.Str("body"),
 				Insecure: conn.Insecure,
+				Allow:    s.mayDial,
 			})
 			if err != nil {
 				return nil, err
@@ -501,7 +505,7 @@ func (s *Server) kubeConn(a Args) (kube.Conn, resolved, error) {
 		// falling back to the local context would answer a question about
 		// their cluster with somebody else's.
 		saved := loadConnections(s.store).filter(a.policy).byTool["kube"]
-		if !a.Has("connection") && len(saved) == 0 {
+		if !a.Has("connection") && !a.Has("server") && len(saved) == 0 {
 			return kube.Conn{}, resolved{SelectedBy: "the machine's current kubeconfig context"}, nil
 		}
 		return kube.Conn{}, r, err
@@ -687,7 +691,7 @@ func (s *Server) registerKube() {
 				for _, p := range pods {
 					mounts, err := kube.PodSecretMounts(conn, ns, p)
 					if err != nil {
-						return nil, fmt.Errorf("blocked by Devtil's kube guardrails: could not read pod %s's spec to find its secret mounts (%v)", p, err)
+						return nil, fmt.Errorf("blocked by Devtil's guardrails: could not read pod %s's spec to find its secret mounts (%v)", p, err)
 					}
 					if err := (kube.Guard{Extra: mounts}).CheckPath(a.Str("filePath")); err != nil {
 						return nil, err
@@ -768,7 +772,7 @@ func (s *Server) registerKube() {
 				// Without them the guard would be guessing, so fail closed.
 				mounts, err := kube.PodSecretMounts(conn, ns, pod)
 				if err != nil {
-					return nil, fmt.Errorf("blocked by Devtil's kube guardrails: could not read pod %s's spec to find its secret mounts (%v)", pod, err)
+					return nil, fmt.Errorf("blocked by Devtil's guardrails: could not read pod %s's spec to find its secret mounts (%v)", pod, err)
 				}
 				safe, err := kube.Guard{Extra: mounts}.CheckCommand(cmd)
 				if err != nil {
@@ -818,9 +822,16 @@ func (s *Server) sshConn(a Args) (sshx.Conn, resolved, error) {
 		return sshx.Conn{}, r, err
 	}
 	var c sshx.Conn
-	if err := decodeInto(r.Fields, &c); err != nil {
+	fields := map[string]any{}
+	for k, v := range r.Fields {
+		if k != "port" { // text here, unlike everywhere else
+			fields[k] = v
+		}
+	}
+	if err := decodeInto(fields, &c); err != nil {
 		return sshx.Conn{}, r, err
 	}
+	c.Port = Args{m: r.Fields}.Str("port")
 	if strings.TrimSpace(c.Host) == "" {
 		return sshx.Conn{}, r, fmt.Errorf(`no host: set "host" or name a saved SSH connection`)
 	}
@@ -829,9 +840,11 @@ func (s *Server) sshConn(a Args) (sshx.Conn, resolved, error) {
 
 func (s *Server) registerSSH() {
 	s.register(&Tool{
-		Name:        "ssh_exec",
-		Title:       "Run a command over SSH",
-		Description: "Run a command on a remote host over SSH and return its combined output. This runs on a real machine — keep commands read-only unless the developer asked for a change.",
+		Name:  "ssh_exec",
+		Title: "Run a command over SSH",
+		Description: "Run a command on a remote host over SSH and return its combined output. This runs on a real machine. Unless the developer lifted it, only a pipeline of read-only commands is accepted (" +
+			strings.Join(kube.AllowedCommands(), ", ") + ", journalctl, systemctl status), without variables, chaining or redirection, and files that hold secrets are refused. " +
+			"If a command is refused, do not try to work around it; ask the developer.",
 		Schema: obj(merge(connectionArg("SSH"), sshConnProps, map[string]any{
 			"command":   str("The command to run."),
 			"timeoutMs": num("Timeout in milliseconds (default 60000)."),
@@ -844,6 +857,11 @@ func (s *Server) registerSSH() {
 			cmd, err := a.Require("command")
 			if err != nil {
 				return nil, err
+			}
+			if a.policy.sshGuarded(chosen.Env) {
+				if cmd, err = (kube.Guard{Host: true}).CheckCommand(cmd); err != nil {
+					return nil, err
+				}
 			}
 			res, err := sshx.Exec(conn, cmd, a.Int("timeoutMs", 0))
 			if err != nil {
@@ -896,3 +914,23 @@ const kafkaSearchSyntax = "Search the message value. A bare word is a case-insen
 	"such as \"status\":\"held\" is read as status:held. A name:value whose name is not a field of " +
 	"the message (a key like order:120, a URL, or anything in a payload that is not JSON) is " +
 	"searched as literal text. A field that exists with a different value is a real non-match."
+
+// mayDial keeps the HTTP tools away from Devtil's own API and from the cloud
+// address that hands out a machine's credentials.
+func (s *Server) mayDial(host string, port int) error {
+	h := strings.ToLower(strings.TrimSuffix(strings.Trim(host, "[]"), "."))
+	h, _, _ = strings.Cut(h, "%")
+	ip := net.ParseIP(h)
+	if h == "metadata.google.internal" || h == "169.254.169.254" || h == "100.100.100.200" || (ip != nil && (ip.Equal(net.ParseIP("169.254.169.254")) || ip.Equal(net.ParseIP("fd00:ec2::254")))) {
+		return errors.New("blocked by Devtil's guardrails: this address hands out the machine's cloud credentials")
+	}
+	if s.ports == nil || ip == nil || !(ip.IsLoopback() || ip.IsUnspecified()) {
+		return nil
+	}
+	for _, p := range s.ports() {
+		if p != 0 && p == port {
+			return errors.New("blocked by Devtil's guardrails: agents cannot call Devtil's own API, which holds the developer's saved credentials and settings")
+		}
+	}
+	return nil
+}

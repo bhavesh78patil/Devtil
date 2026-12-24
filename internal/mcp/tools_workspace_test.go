@@ -59,11 +59,18 @@ func ledgerCollection(baseURL string) map[string]any {
 	}
 }
 
-// echoServer reports back exactly what it received, so a test can assert on
-// the headers and URL the tool actually put on the wire.
-func echoServer(t *testing.T) *httptest.Server {
+// echo reports back exactly what it received. What it was sent is also kept,
+// since credentials are masked in the answer an agent gets.
+type echo struct {
+	*httptest.Server
+	auth, uri string
+}
+
+func echoServer(t *testing.T) *echo {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := &echo{}
+	srv.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		srv.auth, srv.uri = r.Header.Get("Authorization"), r.RequestURI
 		hdr := map[string]string{}
 		for k := range r.Header {
 			hdr[strings.ToLower(k)] = r.Header.Get(k)
@@ -137,7 +144,7 @@ func TestAPIRequestAppliesCollectionAuthAndHeaders(t *testing.T) {
 		t.Fatalf("api_request: %s", out)
 	}
 	// basic auth is built from the collection, base64 of "svc:s3cr3t"
-	if !strings.Contains(out, "Basic c3ZjOnMzY3IzdA==") {
+	if echo.auth != "Basic c3ZjOnMzY3IzdA==" || strings.Contains(out, "c3ZjOnMzY3IzdA==") {
 		t.Errorf("collection basic auth not applied:\n%s", out)
 	}
 	if !strings.Contains(out, `"x-team": "payments"`) {
@@ -161,7 +168,7 @@ func TestAPIRequestPerRequestAuthWinsOverInherited(t *testing.T) {
 	if isErr {
 		t.Fatalf("api_request: %s", out)
 	}
-	if !strings.Contains(out, "Bearer tok-abc") {
+	if echo.auth != "Bearer tok-abc" || strings.Contains(out, "tok-abc") {
 		t.Errorf("request-level bearer auth not applied:\n%s", out)
 	}
 	if strings.Contains(out, "Basic ") {
@@ -213,7 +220,7 @@ func TestAPIRequestQueryAuthIsEscaped(t *testing.T) {
 	}
 	// a space must be %20, not "+": a server that does not form-decode the
 	// query string hands "+" back as a literal plus
-	if !strings.Contains(out, "/search?api%20key=a%20b%26c") {
+	if echo.uri != "/search?api%20key=a%20b%26c" || strings.Contains(out, "a%20b%26c") {
 		t.Errorf("query auth escaped wrongly:\n%s", out)
 	}
 }

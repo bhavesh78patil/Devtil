@@ -5,16 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net"
 	"net/http"
 	"net/url"
-	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/bhavesh78patil/devtil/internal/codegraph"
 )
@@ -50,6 +46,23 @@ func (e *Engine) jira() (Jira, bool) {
 	return j, j.URL != "" && j.Token != ""
 }
 
+// SecretsIn lists the tokens kept in a workflow folder, for the MCP server to
+// hold back.
+func SecretsIn(dir string) []string {
+	out := []string{}
+	for _, n := range []string{"jira.json", "bitbucket.json"} {
+		var c struct {
+			Token string `json:"token"`
+		}
+		if readJSON(filepath.Join(dir, n), &c) == nil && c.Token != "" {
+			out = append(out, c.Token)
+		}
+	}
+	return out
+}
+
+func (e *Engine) Secrets() []string { return SecretsIn(e.dir) }
+
 // Jira reports the connection without its token.
 func (e *Engine) Jira() JiraStatus {
 	j, _ := e.jira()
@@ -63,28 +76,12 @@ func (e *Engine) SaveJira(j Jira) error {
 	defer e.mu.Unlock()
 	j.URL, j.Email, j.Token = strings.TrimSpace(j.URL), strings.TrimSpace(j.Email), strings.TrimSpace(j.Token)
 	if j.URL == "" {
-		if err := os.Remove(e.jiraFile()); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		return nil
+		return remove(e.jiraFile())
 	}
-	if !strings.Contains(j.URL, "://") {
-		j.URL = "https://" + j.URL
+	var err error
+	if j.URL, err = address(j.URL, "https://yourteam.atlassian.net", "/browse", "/rest/", "/projects/", "/secure/", "/jira/software", "/jira/your-work", "/jira/core"); err != nil {
+		return err
 	}
-	u, err := url.Parse(j.URL)
-	if err != nil || u.Host == "" || u.User != nil {
-		return errors.New("the address should look like https://yourteam.atlassian.net")
-	}
-	if ip := net.ParseIP(u.Hostname()); u.Scheme != "https" && !(u.Scheme == "http" && (u.Hostname() == "localhost" || (ip != nil && ip.IsLoopback()))) {
-		return errors.New("the address must start with https, or the token would travel unprotected")
-	}
-	path := u.Path
-	for _, cut := range []string{"/browse", "/rest/", "/projects/", "/secure/", "/jira/software", "/jira/your-work", "/jira/core"} {
-		if i := strings.Index(path, cut); i >= 0 {
-			path = path[:i]
-		}
-	}
-	j.URL = u.Scheme + "://" + strings.ToLower(u.Host) + strings.TrimRight(path, "/")
 	if j.Token == "" {
 		old, _ := e.jira()
 		if old.Token == "" || old.URL != j.URL || old.Email != j.Email {
@@ -115,39 +112,8 @@ type Ticket struct {
 }
 
 func (j Jira) get(ctx context.Context, path string, v any) error {
-	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, j.URL+path, nil)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Accept", "application/json")
-	if j.Email != "" {
-		req.SetBasicAuth(j.Email, j.Token)
-	} else {
-		req.Header.Set("Authorization", "Bearer "+j.Token)
-	}
-	// a redirect is a sign-in page or another host; neither gets the token
-	c := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	res, err := c.Do(req)
-	if err != nil {
-		return fmt.Errorf("Jira could not be reached: %w", err)
-	}
-	defer res.Body.Close()
-	switch {
-	case res.StatusCode == http.StatusUnauthorized, res.StatusCode >= 300 && res.StatusCode < 400:
-		return errors.New("Jira refused the sign-in: check the email and token")
-	case res.StatusCode == http.StatusForbidden:
-		return errors.New("Jira does not allow this account to do that")
-	case res.StatusCode == http.StatusNotFound:
-		return errors.New("Jira has no such ticket, or this account may not see it")
-	case res.StatusCode != http.StatusOK:
-		return fmt.Errorf("Jira answered %s", res.Status)
-	}
-	if err := json.NewDecoder(io.LimitReader(res.Body, 8<<20)).Decode(v); err != nil {
-		return errors.New("Jira's answer could not be read: is the address right?")
-	}
-	return nil
+	_, err := rest(ctx, "Jira", http.MethodGet, j.URL+path, j.Email, j.Token, nil, v)
+	return err
 }
 
 // TestJira checks the sign-in and says whose it is.

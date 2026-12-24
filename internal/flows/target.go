@@ -16,7 +16,7 @@ import (
 	"github.com/bhavesh78patil/devtil/internal/codegraph"
 )
 
-// PR is a pull request, as GitHub's gh command describes it.
+// PR is a pull request, in the words of GitHub's gh command.
 type PR struct {
 	Number int    `json:"number"`
 	Title  string `json:"title"`
@@ -29,6 +29,8 @@ type PR struct {
 	Author struct {
 		Login string `json:"login"`
 	} `json:"author"`
+	Kind string `json:"kind,omitempty"` // "bitbucket", or empty for GitHub
+	At   string `json:"at,omitempty"`   // the repository in Bitbucket's REST API
 }
 
 // target is where a run works.
@@ -72,7 +74,7 @@ func (e *Engine) git(ctx context.Context, dir string, args ...string) (string, e
 func (e *Engine) gh(ctx context.Context, dir, stdin string, args ...string) (string, error) {
 	bin := lookPath("gh")
 	if bin == "" {
-		return "", errors.New("pull requests need GitHub's gh command: install it from cli.github.com and run gh auth login")
+		return "", errors.New("pull requests need a connection: for GitHub install its gh command from cli.github.com and run gh auth login, for your company's Bitbucket connect it under CLIs & connections")
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
@@ -91,6 +93,15 @@ const maxPRs = 100
 
 // PRs lists the open pull requests of a repository.
 func (e *Engine) PRs(ctx context.Context, repo string) ([]PR, error) {
+	if b, ok := e.bitbucket(); ok {
+		at, err := b.find(ctx, e.remotes(ctx, repo))
+		if err != nil {
+			return nil, err
+		}
+		if at != "" {
+			return b.prs(ctx, at)
+		}
+	}
 	out, err := e.gh(ctx, repo, "", "pr", "list", "--state", "open", "--limit", strconv.Itoa(maxPRs),
 		"--json", "number,title,url,headRefName,headRefOid,baseRefName,isDraft,isCrossRepository,author")
 	if err != nil {
@@ -127,15 +138,33 @@ func (e *Engine) repoOf(f Flow) (string, error) {
 
 func prRef(n int) string { return "devtil/pr-" + strconv.Itoa(n) }
 
+// remotes lists a repository's remotes, a name and an address on each line:
+// as they are written down, and as git rewrites them (url.insteadOf).
+func (e *Engine) remotes(ctx context.Context, repo string) string {
+	out := ""
+	conf, _ := e.git(ctx, repo, "config", "--get-regexp", `^remote\..*\.url$`)
+	for _, l := range strings.Split(conf, "\n") {
+		if k, v, ok := strings.Cut(l, " "); ok {
+			out += strings.TrimSuffix(strings.TrimPrefix(k, "remote."), ".url") + "\t" + v + "\n"
+		}
+	}
+	v, _ := e.git(ctx, repo, "remote", "-v")
+	return out + v
+}
+
 // remoteFor finds the remote a pull request belongs to.
-func (e *Engine) remoteFor(ctx context.Context, repo, url string) string {
-	out, _ := e.git(ctx, repo, "remote", "-v")
+func (e *Engine) remoteFor(ctx context.Context, repo string, pr *PR) string {
+	url := pr.URL
+	out := e.remotes(ctx, repo)
 	first := "origin"
 	path := ""
 	if i := strings.Index(url, "://"); i >= 0 {
 		if parts := strings.Split(url[i+3:], "/"); len(parts) >= 3 {
 			path = strings.ToLower(parts[1] + "/" + parts[2])
 		}
+	}
+	if f := strings.Split(pr.At, "/"); len(f) == 4 {
+		path = strings.ToLower(f[1] + "/" + f[3])
 	}
 	for i, l := range strings.Split(strings.TrimSpace(out), "\n") {
 		p := strings.Fields(l)
@@ -161,6 +190,30 @@ var agentConfig = []string{
 	".copilot", ".github/hooks", ".github/copilot", ".github/mcp.json", ".vscode/mcp.json",
 }
 
+// fetch brings in a pull request and the branch it goes into.
+func (e *Engine) fetch(ctx context.Context, repo, remote string, pr *PR, head, base string) error {
+	from := func(ref string) error {
+		_, err := e.git(ctx, repo, "fetch", "--no-tags", "--no-recurse-submodules", remote, "+"+ref+":"+head, "+refs/heads/"+pr.Base+":"+base)
+		return err
+	}
+	if pr.Kind != onBitbucket {
+		return from(fmt.Sprintf("refs/pull/%d/head", pr.Number))
+	}
+	// The branch itself is always current. Bitbucket brings the pull
+	// request's own ref up to date only now and then, but a fork's branch
+	// is nowhere else to be had.
+	if !pr.Fork && branchOK.MatchString(pr.Head) && from("refs/heads/"+pr.Head) == nil {
+		return nil
+	}
+	if err := from(fmt.Sprintf("refs/pull-requests/%d/from", pr.Number)); err != nil {
+		return err
+	}
+	if got, err := e.git(ctx, repo, "rev-parse", head); err != nil || strings.TrimSpace(got) != pr.Commit {
+		return fmt.Errorf("Bitbucket has not made the latest commits of #%d available yet: open the pull request there once and run this again", pr.Number)
+	}
+	return nil
+}
+
 func (e *Engine) prepare(ctx context.Context, r *Run, f Flow) (*target, error) {
 	repo, err := e.repoOf(f)
 	if err != nil {
@@ -172,15 +225,13 @@ func (e *Engine) prepare(ctx context.Context, r *Run, f Flow) (*target, error) {
 	rev := "HEAD"
 	switch {
 	case r.PR != nil:
-		remote := e.remoteFor(ctx, repo, r.PR.URL)
+		remote := e.remoteFor(ctx, repo, r.PR)
 		if !branchOK.MatchString(r.PR.Base) {
 			return nil, fmt.Errorf("unexpected base branch %q", r.PR.Base)
 		}
 		t.branch = prRef(r.PR.Number)
 		base := "refs/remotes/" + remote + "/" + r.PR.Base
-		if _, err := e.git(ctx, repo, "fetch", "--no-tags", "--no-recurse-submodules", remote,
-			fmt.Sprintf("+refs/pull/%d/head:refs/remotes/%s", r.PR.Number, t.branch),
-			"+refs/heads/"+r.PR.Base+":"+base); err != nil {
+		if err := e.fetch(ctx, repo, remote, r.PR, "refs/remotes/"+t.branch, base); err != nil {
 			return nil, err
 		}
 		rev, t.baseRef = "refs/remotes/"+t.branch, remote+"/"+r.PR.Base

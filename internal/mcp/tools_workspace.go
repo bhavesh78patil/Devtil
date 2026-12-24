@@ -7,6 +7,7 @@ import (
 	neturl "net/url"
 	"strings"
 
+	"github.com/bhavesh78patil/devtil/internal/kube"
 	"github.com/bhavesh78patil/devtil/internal/logging"
 	"github.com/bhavesh78patil/devtil/internal/proxy"
 	"github.com/bhavesh78patil/devtil/internal/sshx"
@@ -270,6 +271,7 @@ func (s *Server) registerWorkspace() {
 			for k, v := range a.StrMap("headers") {
 				headers[k] = v
 			}
+			sent := target // without the key that may be added below
 			// query-param auth is escaped the same way the browser escapes it
 			if len(aq) > 0 {
 				parts := make([]string, 0, len(aq))
@@ -294,6 +296,7 @@ func (s *Server) registerWorkspace() {
 				Body:      body,
 				TimeoutMs: a.Int("timeoutMs", 0),
 				Insecure:  a.Bool("insecure", false),
+				Allow:     s.mayDial,
 			})
 			if err != nil {
 				return nil, err
@@ -303,7 +306,7 @@ func (s *Server) registerWorkspace() {
 				"durationMs": resp.DurationMs, "size": resp.Size,
 				"truncated": resp.Truncated, "headers": resp.Headers,
 				// say exactly what was sent — the saved request can change
-				"sent": map[string]any{"method": req.Method, "url": target, "collection": col.Name, "request": req.Name},
+				"sent": map[string]any{"method": req.Method, "url": sent, "collection": col.Name, "request": req.Name},
 			}
 			var parsed any
 			if json.Unmarshal([]byte(resp.Body), &parsed) == nil {
@@ -489,6 +492,11 @@ func (s *Server) registerWorkspace() {
 			path, err := a.Require("path")
 			if err != nil {
 				return nil, err
+			}
+			if a.policy.sshGuarded(chosen.Env) {
+				if err := (kube.Guard{}).CheckPath(path); err != nil {
+					return nil, err
+				}
 			}
 			max := a.Int("maxBytes", 1000000)
 			if max <= 0 {

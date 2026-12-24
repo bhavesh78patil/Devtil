@@ -106,6 +106,9 @@ type Engine struct {
 	// endpoint opens an MCP address for one step; the function closes it. An
 	// empty address means Devtil's MCP server is switched off.
 	endpoint func(Scope) (string, func())
+	// Mask, if set, takes credentials out of what goes to a CLI, and so to
+	// its provider, or onto a pull request. Set before anything runs.
+	Mask func(string) string
 
 	mu       sync.Mutex
 	flows    []Flow
@@ -351,6 +354,14 @@ func (e *Engine) Start(flowID, trigger, branch, input string, pr *PR) (Run, erro
 }
 
 func stamp(t time.Time) string { return t.UTC().Format(time.RFC3339) }
+
+func (e *Engine) mask(s string) string {
+	s = codegraph.MaskSecrets(s)
+	if e.Mask != nil {
+		s = e.Mask(s)
+	}
+	return s
+}
 
 func copyRun(r *Run) Run {
 	c := *r
@@ -669,7 +680,7 @@ func (x *execution) call(ctx context.Context, i int, s Step, prior []StepRun) (r
 	}
 	stepCtx, cancel := context.WithTimeout(ctx, time.Duration(s.Timeout)*time.Minute)
 	defer cancel()
-	res, err = e.invoke(stepCtx, t, bin, call{dir: x.t.dir, tmp: tmp, prompt: buildPrompt(in), model: s.Model, edit: s.Access == Edit, commands: s.Commands, mcp: url}, log)
+	res, err = e.invoke(stepCtx, t, bin, call{dir: x.t.dir, tmp: tmp, prompt: e.mask(buildPrompt(in)), model: s.Model, edit: s.Access == Edit, commands: s.Commands, mcp: url}, log)
 	notes := []string{}
 	if s.Access == Edit && x.t.owned {
 		// also after a failure or a stop: half a change on a branch can be

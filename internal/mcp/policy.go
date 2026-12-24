@@ -162,8 +162,11 @@ type Policy struct {
 	// refuses paths that hold secrets; "unrestricted" passes the command
 	// through. A connection labelled production is always read-only.
 	KubeExec string `json:"kubeExec"`
-	// RedactSecrets masks credentials in kube log and exec output before
-	// the model sees them. Nil means on.
+	// SSHExec is the same choice for ssh_exec and sftp_read.
+	SSHExec string `json:"sshExec"`
+	// RedactSecrets masks what looks like a credential in every answer
+	// before the model sees it. Nil means on. Credentials saved in Devtil
+	// are masked either way.
 	RedactSecrets *bool `json:"redactSecrets"`
 
 	// scope narrows everything above to one agent's share of it, on that
@@ -228,6 +231,10 @@ const (
 // guard for a connection in the given environment.
 func (p Policy) kubeExecGuarded(env string) bool {
 	return p.KubeExec != KubeExecUnrestricted || strings.EqualFold(env, EnvProduction)
+}
+
+func (p Policy) sshGuarded(env string) bool {
+	return p.SSHExec != KubeExecUnrestricted || strings.EqualFold(env, EnvProduction)
 }
 
 func (p Policy) redactSecrets() bool { return p.RedactSecrets == nil || *p.RedactSecrets }

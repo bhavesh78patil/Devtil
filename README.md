@@ -224,12 +224,30 @@ MCP only; your own Kube Console is not restricted.
   Secret, a projected service-account token or a CSI secret store; if it
   can't read the spec, it refuses the command. `kube_logs` with
   `source=file` follows the same path rules.
-- **Credentials are masked** in log and exec output (`password=…`,
-  `Authorization: Bearer …`, JWTs, AWS/GitHub/Slack/OpenAI-style keys,
-  private keys, `scheme://user:pass@`) before the model sees them.
 
-Settings → Guardrails can switch `kube_exec` to *unrestricted* and turn
-masking off. A connection labelled `production` stays read-only regardless.
+Settings → Guardrails can switch `kube_exec` to *unrestricted*. A connection
+labelled `production` stays read-only regardless.
+
+### Keeping secrets out of answers
+
+What a tool returns goes to the AI provider, so every answer and error passes
+one filter on its way out, whichever tool it came from:
+
+- **Credentials saved in Devtil never leave**, also not encoded, echoed by a
+  server or inside an error. This cannot be switched off. Only very plain
+  passwords (`postgres`) are let through, since they are ordinary words too.
+- **What looks like a credential is masked**: by field, column, header or
+  variable name (`password`, `apiKey`, `Set-Cookie`, `DB_PASSWORD=…`) and by
+  shape (JWTs, private keys, AWS/GitHub/Slack/OpenAI-style keys,
+  `scheme://user:pass@`). Settings → Guardrails can switch this part off.
+- **Saved credentials go only where you saved them for.** An agent cannot name
+  a saved connection and give another host, turn off its TLS, or have a
+  redirect carry its headers elsewhere.
+- **`ssh_exec` takes the same read-only commands** as `kube_exec`, plus
+  `journalctl` and `systemctl status`, and `sftp_read` the same path rules,
+  until you lift it in Settings → Guardrails.
+- **Devtil's own API and cloud metadata addresses** are out of reach for the
+  HTTP tools.
 
 ### Making agents actually use it
 
@@ -351,8 +369,9 @@ before it. Runs count against your own plan with that CLI.
 Picking one opens it in the editor and adds the agents it needs.
 
 - **Starting.** By hand (on a branch or a pull request), at a time of day,
-  every so often, or on pull requests. The last uses GitHub's `gh` with your
-  sign-in, and leaves alone the ones that were open before you turned it on.
+  every so often, or on pull requests: on GitHub through `gh`
+  with your sign-in, on your company's Bitbucket through the connection below.
+  It leaves alone the ones that were open before you turned it on.
   Schedules run **while Devtil is open**; a missed time is made up for once.
   Each workflow has a limit per day, and *Pause schedules* stops them all.
 - **Changes** happen on a copy of the repository, never in your checkout, and
@@ -380,8 +399,20 @@ before is lost. On GitHub the result is one review: comments on the lines, and
 a summary. It never approves or blocks, and does not repeat what an earlier run
 said. In your own workflows, the *Tell it* boxes of a step give it the same.
 
-Connect Jira under **CLIs & Jira** (Cloud with an API token, Data Center with a
-personal access token). Without it, reviews go by the pull request and say so.
+Two connections, under **CLIs & connections**. Devtil signs in; agents never
+see the tokens. **Save and check** tells you whether it works.
+
+| | Address | Sign-in |
+|---|---|---|
+| **Jira** | Cloud, or your company's own | Cloud: email and API token. Own: a personal access token with the name left empty, or user name and password |
+| **Bitbucket / Stash** | Your company's own (Data Center or Server). Not bitbucket.org | An HTTP access token with the name left empty, or user name and password |
+
+Both need `https`. If your company signs its own certificates, its root has to
+be installed in the system. git fetches with its own sign-in, as it does in your
+terminal. On Bitbucket, comments go on the lines the change added; those on
+other lines are listed in the summary. Without Jira, reviews go by the pull
+request and say so.
+
 Six steps means six CLI sessions for each push to a pull request; the limit per
 day and fewer steps keep that in check.
 

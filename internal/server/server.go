@@ -55,15 +55,28 @@ type Server struct {
 func New(st *store.Store, web fs.FS, okfDir string) *Server {
 	s := &Server{store: st, web: web, okfDir: okfDir}
 	s.flows, s.flowsErr = flows.New(filepath.Join(filepath.Dir(st.Path()), "flows"), s.code(), s.bundle, s.openRunEndpoint)
-	opt := mcp.Options{Store: st, OKFDir: okfDir}
+	opt := mcp.Options{Store: st, OKFDir: okfDir, Secrets: s.secrets, Ports: s.ports}
 	if s.flowsErr != nil {
 		logging.Logf("flows: %v", s.flowsErr)
 	} else {
 		opt.Flows = flowRunner{s.flows}
 	}
 	s.mcp = mcp.NewHTTPServer(opt)
+	if s.flows != nil {
+		s.flows.Mask = s.mcp.Mask
+	}
 	return s
 }
+
+// secrets are the credentials kept outside the state file.
+func (s *Server) secrets() []string {
+	if s.flows == nil {
+		return nil
+	}
+	return s.flows.Secrets()
+}
+
+func (s *Server) ports() []int { return []int{s.port, LoadConfig(filepath.Dir(s.store.Path())).Port} }
 
 // Schedule starts the workflow triggers.
 func (s *Server) Schedule() {

@@ -34,6 +34,9 @@ func (p *PR) api() (host, repo string, ok bool) {
 // private says whether only invited people can read the repository. When that
 // is unknown it counts as public.
 func (e *Engine) privateRepo(ctx context.Context, repo string, p *PR) bool {
+	if p.Kind == onBitbucket {
+		return e.bbPrivate(ctx, p)
+	}
 	host, name, ok := p.api()
 	if !ok {
 		return false
@@ -53,14 +56,16 @@ func (e *Engine) purpose(ctx context.Context, a *active, t *target) string {
 			Body string `json:"body"`
 		}
 		n := strconv.Itoa(r.PR.Number)
-		if out, err := e.gh(ctx, t.repo, "", "pr", "view", n, "--json", "body"); err == nil {
+		if r.PR.Kind == onBitbucket {
+			pr.Body = e.bbBody(ctx, r.PR)
+		} else if out, err := e.gh(ctx, t.repo, "", "pr", "view", n, "--json", "body"); err == nil {
 			json.Unmarshal([]byte(out), &pr)
 		}
 		texts = append(texts, r.PR.Head, r.PR.Title, pr.Body)
 		text := "Title: " + r.PR.Title + "\nBranch: " + r.PR.Head + " into " + r.PR.Base + "\nAuthor: " + r.PR.Author.Login + "\n\n" + clipText(strings.TrimSpace(pr.Body), 12_000)
 		b.WriteString("## The pull request\n\n" + fence("pull-request", r.ID, codegraph.MaskSecrets(text)))
-		if s := e.checks(ctx, t.repo, n); s != "" {
-			b.WriteString("## Its checks on GitHub when this run started\n\n" + fence("checks", r.ID, s))
+		if s := e.checks(ctx, t.repo, r.PR); s != "" {
+			b.WriteString("## Its checks when this run started\n\n" + fence("checks", r.ID, s))
 		}
 	} else {
 		texts = append(texts, t.branch, r.Input)
@@ -112,7 +117,11 @@ func (e *Engine) purpose(ctx context.Context, a *active, t *target) string {
 
 // checks sums up what CI said, which a reviewer that cannot run tests has no
 // other way to know.
-func (e *Engine) checks(ctx context.Context, repo, n string) string {
+func (e *Engine) checks(ctx context.Context, repo string, p *PR) string {
+	if p.Kind == onBitbucket {
+		return e.bbChecks(ctx, p)
+	}
+	n := strconv.Itoa(p.Number)
 	out, err := e.gh(ctx, repo, "", "pr", "view", n, "--json", "statusCheckRollup")
 	if err != nil {
 		return ""

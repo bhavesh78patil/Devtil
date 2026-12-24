@@ -35,7 +35,7 @@ func (s *Server) openRunEndpoint(sc flows.Scope) (string, func()) {
 		return "", func() {}
 	}
 	key := hex.EncodeToString(b)
-	srv := mcp.NewHTTPServer(mcp.Options{Store: s.store, OKFDir: s.okfDir, Agent: sc.Agent, Run: &mcp.RunScope{
+	srv := mcp.NewHTTPServer(mcp.Options{Store: s.store, OKFDir: s.okfDir, Agent: sc.Agent, Secrets: s.secrets, Ports: s.ports, Run: &mcp.RunScope{
 		Name: sc.Name, Workspace: sc.Workspace, Branch: sc.Branch, Base: sc.Base, AllTools: sc.AllTools, NoMemory: sc.NoMemory, Note: sc.Note,
 	}})
 	s.runEPs.mu.Lock()
@@ -197,6 +197,19 @@ func (s *Server) flowRoutes(mux *http.ServeMux) {
 	})
 	handle("POST /api/jira/test", func(r *http.Request) (any, error) {
 		who, err := s.flows.TestJira(r.Context())
+		return map[string]any{"account": who}, err
+	})
+
+	handle("GET /api/bitbucket", func(r *http.Request) (any, error) { return s.flows.Bitbucket(), nil })
+	handle("PUT /api/bitbucket", func(r *http.Request) (any, error) {
+		var in flows.Bitbucket
+		if err := body(r, &in); err != nil {
+			return nil, err
+		}
+		return ok, s.flows.SaveBitbucket(in)
+	})
+	handle("POST /api/bitbucket/test", func(r *http.Request) (any, error) {
+		who, err := s.flows.TestBitbucket(r.Context())
 		return map[string]any{"account": who}, err
 	})
 

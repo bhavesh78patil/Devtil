@@ -11,7 +11,7 @@ credentials stay on your machine.
 - **No telemetry.** Devtil makes **no** outbound calls of its own. The only
   network requests are the ones *you* trigger: the API client hitting the URL
   you type, the SSH/SFTP/Kafka/DB/Elastic clients connecting to the hosts you
-  configure, and the coding CLIs and `gh` that a workflow you set up runs.
+  configure, the Jira and Bitbucket you connect, and the coding CLIs and `gh` that a workflow you set up runs.
   Nothing is sent to the author. A CLI sends code to its own provider, as it
   does when you run it yourself.
 - **No embedded secrets.** The repository contains no credentials, keys, or
@@ -54,7 +54,10 @@ What the agent **cannot** do: read your credentials. When it references a
 saved connection by name, devtil looks the credentials up from your local
 state file, uses them, and returns only the result. Passwords, tokens and
 SASL secrets are never included in a tool's response, and `devtil_connections`
-lists names and hosts only. An agent that passes connection fields *inline*
+lists names and hosts only. Every answer and error is checked for them on its
+way out, and for what looks like any other credential, such as a password
+column or a token in a log. A saved credential is only ever sent to the host
+it was saved for, and the HTTP tools cannot call Devtil's own API. An agent that passes connection fields *inline*
 is, of course, using whatever it was given.
 
 Devtil marks tools that only observe with MCP's `readOnlyHint` so a host can
@@ -83,6 +86,12 @@ your network. It also validates the `Origin` header and rejects anything that
 did not come from this machine — that is the DNS-rebinding protection the MCP
 spec requires, and it stops a page on the internet from driving your tools
 through your browser.
+
+**What masking cannot do.** Credentials that are not saved in Devtil are found
+by name and shape. A password in a column called `note`, or one that a query
+splits or encodes on purpose, is not. Give agents accounts that cannot read
+secrets in the first place, and do not share connections they do not need.
+Masking covers what goes through Devtil, not files a coding tool reads itself.
 
 **What it does not have** is authentication: any process already running as
 you on your machine can call it, exactly as it could already call
@@ -119,10 +128,12 @@ read, such as a pull request, may be written to mislead them. So:
 - **Jira is read by Devtil, not by agents.** They get the ticket's text and
   never the token, which is kept in `<data dir>/flows/jira.json`, in plain text
   and readable only by you. Devtil only reads from Jira, only over https.
+  Your company's Bitbucket is handled the same way (`bitbucket.json`); there
+  Devtil also writes comments, if the workflow posts.
   Tickets are not looked up for pull requests from forks, whose authors could
   name any ticket, nor when the result is posted on a public repository.
-- **Secrets are masked** in the changes given to an agent, in logs and in
-  results. Agents cannot create or change workflows.
+- **Secrets are masked** in everything Devtil tells a CLI, in logs, in results
+  and in what is posted. Agents cannot create or change workflows.
 
 What this does not cover:
 

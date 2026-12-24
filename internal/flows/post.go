@@ -15,14 +15,14 @@ const maxInline = 30
 
 // shown finds which lines of each file GitHub shows in the diff. It takes
 // comments on those only, and turns down a whole review for one that is not.
-func (e *Engine) shown(ctx context.Context, t *target) map[string][][2]int {
-	out, err := e.git(ctx, t.repo, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "-U3", "--src-prefix=a/", "--dst-prefix=b/", t.base, t.commit)
+func (e *Engine) shown(ctx context.Context, t *target) (map[string][][2]int, map[string]addedLines) {
+	out, err := e.git(ctx, t.repo, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "-U3", "-M", "--src-prefix=a/", "--dst-prefix=b/", t.base, t.commit)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
-	lines := map[string][][2]int{}
-	cur := ""
-	minus, plus := 0, 0
+	lines, added := map[string][][2]int{}, map[string]addedLines{}
+	cur, old := "", ""
+	minus, plus, at := 0, 0, 0
 	for _, l := range strings.Split(out, "\n") {
 		if minus > 0 || plus > 0 { // inside a hunk: content, whatever it looks like
 			switch {
@@ -30,15 +30,25 @@ func (e *Engine) shown(ctx context.Context, t *target) map[string][][2]int {
 				minus--
 			case strings.HasPrefix(l, "+"):
 				plus--
+				if cur != "" {
+					added[cur].at[at] = true
+				}
+				at++
 			case strings.HasPrefix(l, `\`):
 			default:
 				minus--
 				plus--
+				at++
 			}
 			continue
 		}
-		if p, ok := strings.CutPrefix(l, "+++ b/"); ok {
+		if strings.HasPrefix(l, "diff ") {
+			old = ""
+		} else if p, ok := strings.CutPrefix(l, "rename from "); ok {
+			old = p
+		} else if p, ok := strings.CutPrefix(l, "+++ b/"); ok {
 			cur = strings.TrimSuffix(p, "\t")
+			added[cur] = addedLines{was: old, at: map[int]bool{}}
 		} else if strings.HasPrefix(l, "+++ ") {
 			cur = ""
 		} else if f := strings.Fields(l); len(f) > 2 && f[0] == "@@" {
@@ -52,14 +62,43 @@ func (e *Engine) shown(ctx context.Context, t *target) map[string][][2]int {
 				return at, n
 			}
 			_, minus = span(f[1])
-			var at int
 			at, plus = span(f[2])
 			if cur != "" && plus > 0 {
 				lines[cur] = append(lines[cur], [2]int{at, at + plus - 1})
 			}
 		}
 	}
-	return lines
+	return lines, added
+}
+
+// addedLines are the lines of a file that the change wrote. Bitbucket numbers
+// the untouched ones differently from version to version, so comments go only
+// on these there.
+type addedLines struct {
+	was string // its path before, if it was renamed
+	at  map[int]bool
+}
+
+func placeBitbucket(c codegraph.Comment, rel string, added map[string]addedLines) (bbComment, bool) {
+	f := added[rel]
+	for n := c.Line; n <= max(c.Line, c.EndLine); n++ {
+		if !f.at[n] {
+			continue
+		}
+		b := fmt.Sprintf("**%s** · **%s**\n\n%s", c.Severity, quiet(c.Title), quiet(clipText(c.Body, 3000)))
+		if c.EndLine > c.Line {
+			b = fmt.Sprintf("%s\n\n(lines %d to %d)", b, c.Line, c.EndLine)
+		}
+		if c.Suggestion != "" {
+			kind := ""
+			if c.EndLine <= c.Line { // it replaces the one line it is on
+				kind = "suggestion"
+			}
+			b += "\n\n" + codeFence(kind, c.Suggestion)
+		}
+		return bbComment{Text: b, Anchor: &bbAnchor{Line: n, LineType: "ADDED", FileType: "TO", Path: rel, SrcPath: f.was}}, true
+	}
+	return bbComment{}, false
 }
 
 // quiet keeps an @name from notifying somebody.
@@ -138,31 +177,10 @@ func (e *Engine) post(ctx context.Context, x *execution) error {
 	r := copyRun(a.run)
 	e.mu.Unlock()
 	before := e.already(r.PR.URL)
-	shown := map[string][][2]int{}
+	shown, added := map[string][][2]int{}, map[string]addedLines{}
 	if x.branch == t.branch { // after an edit the lines are those of another branch
-		shown = e.shown(ctx, t)
+		shown, added = e.shown(ctx, t)
 	}
-	var placed []inline
-	var ids []string
-	var inTable, all []codegraph.Comment
-	repeated := 0
-	for _, c := range list {
-		if before[c.ID] {
-			repeated++
-			continue
-		}
-		ids = append(ids, c.ID)
-		all = append(all, c)
-		rel, ok := g.InRepo(c.Path, r.Repo)
-		if ok && c.Line > 0 && !c.Outdated && len(placed) < maxInline {
-			if p, ok := place(c, rel, shown); ok {
-				placed = append(placed, p)
-				continue
-			}
-		}
-		inTable = append(inTable, c)
-	}
-
 	needed := map[string]bool{}
 	for _, s := range a.flow.Steps {
 		for _, d := range s.After {
@@ -175,6 +193,42 @@ func (e *Engine) post(ctx context.Context, x *execution) error {
 			verdict += clipText(s.Output, 20_000) + "\n\n"
 		}
 	}
+	var placed []inline
+	var ids []string
+	var inTable, all []codegraph.Comment
+	repeated, onLines := 0, 0
+	for _, c := range list {
+		if before[c.ID] {
+			repeated++
+			continue
+		}
+		ids = append(ids, c.ID)
+		all = append(all, c)
+		rel, ok := g.InRepo(c.Path, r.Repo)
+		if ok && c.Line > 0 && !c.Outdated && onLines < maxInline && r.PR.Kind == onBitbucket {
+			if p, ok := placeBitbucket(c, rel, added); ok {
+				p.Text = e.mask(p.Text)
+				err := e.bbComment(ctx, r.PR, p)
+				if err == nil {
+					onLines++
+					// noted one by one: they are there even if the rest fails
+					e.update(a, func(r *Run) { r.PostedComments = append(r.PostedComments, c.ID) })
+					continue
+				}
+				if !turnedDown(err) {
+					return err
+				}
+			}
+		} else if ok && r.PR.Kind != onBitbucket && c.Line > 0 && !c.Outdated && len(placed) < maxInline {
+			if p, ok := place(c, rel, shown); ok {
+				p.Body = e.mask(p.Body)
+				placed = append(placed, p)
+				continue
+			}
+		}
+		inTable = append(inTable, c)
+	}
+
 	if verdict == "" && len(all) == 0 {
 		return nil // every step failed: nothing worth telling the author
 	}
@@ -200,7 +254,19 @@ func (e *Engine) post(ctx context.Context, x *execution) error {
 			fmt.Fprintf(&b, "\nStill open from earlier reviews: %d.\n", repeated)
 		}
 		fmt.Fprintf(&b, "\n_Reviewed %s by AI agents, run by [Devtil](https://github.com/bhavesh78patil/devtil)._\n", short(r.Commit))
-		return clipText(codegraph.MaskSecrets(quiet(b.String())), 60_000)
+		limit := 60_000
+		if r.PR.Kind == onBitbucket {
+			limit = 30_000 // it takes 32768 characters
+		}
+		return clipText(e.mask(quiet(b.String())), limit)
+	}
+
+	if r.PR.Kind == onBitbucket {
+		if err := e.bbComment(ctx, r.PR, bbComment{Text: body(inTable)}); err != nil {
+			return err
+		}
+		e.update(a, func(r *Run) { r.Posted, r.PostedComments = true, ids })
+		return nil
 	}
 
 	posted := false

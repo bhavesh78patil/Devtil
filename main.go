@@ -24,6 +24,7 @@ import (
 	"syscall"
 
 	"github.com/bhavesh78patil/devtil/internal/agents"
+	"github.com/bhavesh78patil/devtil/internal/flows"
 	"github.com/bhavesh78patil/devtil/internal/logging"
 	"github.com/bhavesh78patil/devtil/internal/mcp"
 	"github.com/bhavesh78patil/devtil/internal/server"
@@ -192,7 +193,9 @@ func runMCP(argv []string) {
 	}
 
 	logging.Logf("mcp: serving on stdio (state: %s, knowledge: %s, agent: %q)", st.Path(), bundle, *agent)
-	srv := mcp.NewServer(os.Stdin, os.Stdout, mcp.Options{Store: st, OKFDir: bundle, Agent: *agent})
+	srv := mcp.NewServer(os.Stdin, os.Stdout, mcp.Options{Store: st, OKFDir: bundle, Agent: *agent,
+		Secrets: func() []string { return flows.SecretsIn(filepath.Join(dir, "flows")) },
+		Ports:   func() []int { return []int{server.LoadConfig(dir).Port} }})
 	if err := srv.Serve(); err != nil {
 		fmt.Fprintf(os.Stderr, "devtil mcp: %v\n", err)
 		os.Exit(1)

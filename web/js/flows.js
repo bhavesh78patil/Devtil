@@ -46,7 +46,7 @@ Leave out a heading that no step covered. Do not quote the ticket at length. Do 
   const TEMPLATES = [
     {
       key: "pr", name: "Review new pull requests", trigger: { kind: "pr", every: 10 },
-      description: "Checks GitHub every 10 minutes. Reviews each new or changed pull request end to end: Jira ticket, feature parity, code, impact on the target branch, coding standards and security. Then comments on it.",
+      description: "Checks for pull requests every 10 minutes. Reviews each new or changed pull request end to end: Jira ticket, feature parity, code, impact on the target branch, coding standards and security. Then comments on it.",
       postToPR: true, agents: [REQ, READ, ARC, STD, SEC], steps: [...FULL, summary(FULL.map((s) => s.id))],
     },
     {
@@ -97,7 +97,6 @@ Leave out a heading that no step covered. Do not quote the ticket at length. Do 
   let runData = null;
   let openLog = {};      // step id -> shown
   let memories = null;
-  let jira = null;
   let timer = null;
   let root = null;
 
@@ -171,7 +170,7 @@ Leave out a heading that no step covered. Do not quote the ticket at length. Do 
   }
 
   function tabs() {
-    return el("div", { class: "subtabs" }, [["flows", "Workflows"], ["runs", "Runs"], ["clis", "CLIs & Jira"], ["memory", "Team memory"]].map(([id, label]) =>
+    return el("div", { class: "subtabs" }, [["flows", "Workflows"], ["runs", "Runs"], ["clis", "CLIs & connections"], ["memory", "Team memory"]].map(([id, label]) =>
       el("button", { class: tab === id ? "active" : "", text: label, onclick: () => go(id) })));
   }
 
@@ -189,8 +188,8 @@ Leave out a heading that no step covered. Do not quote the ticket at length. Do 
     const found = (clis || []).filter((c) => c.found);
     const out = [];
     if (clis && !found.length) out.push(el("div", { class: "ag-tip" }, [
-      el("p", { text: "No coding CLI was found on this computer. Install one, such as Claude Code or Codex, and sign in to it once. If you have one already, give its path under CLIs & Jira." }),
-      el("button", { class: "btn", text: "Open CLIs & Jira", onclick: () => go("clis") })]));
+      el("p", { text: "No coding CLI was found on this computer. Install one, such as Claude Code or Codex, and sign in to it once. If you have one already, give its path under CLIs & connections." }),
+      el("button", { class: "btn", text: "Open CLIs & connections", onclick: () => go("clis") })]));
     if (!spaces.length) out.push(el("div", { class: "ag-tip" }, [el("p", { text: "Workflows work on projects from the Code Graph. Open the Code Graph tool under Workspaces and add your project first." })]));
     if (data.flows.length) out.push(el("section", { class: "home-section" }, [
       el("div", { class: "home-section-head" }, [el("span", { class: "eyebrow", text: "Your workflows" }), data.scheduler ? null : el("span", { class: "chip", text: "Another Devtil window keeps the schedule" })]),
@@ -306,7 +305,7 @@ Leave out a heading that no step covered. Do not quote the ticket at length. Do 
     const pr = el("select", {}, [el("option", { value: "0", text: "No, a branch" })]);
     const note = el("div", { class: "set-note" });
     const load = el("button", { class: "btn", text: "Find pull requests", onclick: async () => {
-      load.disabled = true; note.textContent = "Asking GitHub…";
+      load.disabled = true; note.textContent = "Looking…";
       try {
         const { prs } = await api("GET", `/api/flows/${f.id}/prs`);
         for (const p of prs) pr.append(el("option", { value: String(p.number), text: `#${p.number} ${p.title}${p.isCrossRepository ? " (from a fork)" : ""}` }));
@@ -317,7 +316,7 @@ Leave out a heading that no step covered. Do not quote the ticket at length. Do 
       field("What do you want?", "", input),
       field("Branch", "", branch),
       field("Pull request", "", el("div", { class: "ag-row" }, [pr, load])), note,
-      f.postToPR ? el("div", { class: "set-note warn", text: "On a pull request, this posts the review on GitHub in your name." }) : null,
+      f.postToPR ? el("div", { class: "set-note warn", text: "On a pull request, this posts the review in your name." }) : null,
     ], "Run", () => api("POST", `/api/flows/${f.id}/run`, { input: input.value, branch: branch.value.trim(), pr: Number(pr.value) }));
     if (run) openRun(run.id);
   }
@@ -376,7 +375,7 @@ Leave out a heading that no step covered. Do not quote the ticket at length. Do 
     if (t.kind === "pr") trig.push(field("Only into this branch", "", text(t.base, (v) => { t.base = v.trim(); }, { placeholder: "Any" })),
       check("Also drafts", t.drafts, (v) => { t.drafts = v; }),
       check("Also from forks", t.forks, (v) => { t.forks = v; }),
-      el("div", { class: "set-note", text: "Uses GitHub's gh command with your sign-in. Pull requests that are open already are left alone until they get new commits. Anyone can open one from a fork, so leave that off for public repositories unless you need it." }),
+      el("div", { class: "set-note", text: "On GitHub this uses its gh command with your sign-in, on your company's Bitbucket the connection under CLIs & connections. Pull requests that are open already are left alone until they get new commits. Anyone can open one from a fork, so leave that off for public repositories unless you need it." }),
       check("Post the result on the pull request", f.postToPR, (v) => { f.postToPR = v; }),
       el("div", { class: "set-note", text: "Off, everything stays in Devtil. On, each run posts a review in your name: comments on the lines, and a summary that may say what the ticket asks for. It never approves or blocks. On a public repository Jira is not read, so no ticket can leak." }));
     if (t.kind !== "manual") trig.push(field("At most, per day", "Automatic runs only", text(f.maxPerDay || 20, (v) => { f.maxPerDay = Number(v) || 0; }, { type: "number", min: "1" })),
@@ -546,36 +545,49 @@ Leave out a heading that no step covered. Do not quote the ticket at length. Do 
     }
   }
 
-  function jiraCard() {
-    if (!jira) {
-      api("GET", "/api/jira").then((j) => { jira = j; if (tab === "clis" && !draft && !runId) draw(); }).catch((e) => { error = e.message; });
+  // Services Devtil itself signs in to. One form for all of them.
+  const LINKS = [
+    { id: "jira", name: "Jira", user: "email",
+      about: "Reviews then read the ticket named in the branch, title, description or commits, with its acceptance criteria and comments. Devtil fetches it: agents get the text, never the token. It only reads.",
+      url: "https://jira.yourcompany.com", urlHelp: "", who: "you@company.com",
+      whoLabel: "Email or user name", whoHelp: "Jira Cloud: your email. Jira your company runs: leave empty and use a personal access token, or your user name with your password.",
+      tokenHelp: "Cloud: an API token from your Atlassian account. Your company's own: a personal access token from your Jira profile." },
+    { id: "bitbucket", name: "Bitbucket / Stash", user: "username",
+      about: "For a Bitbucket Data Center or Server your company runs. Workflows then find its pull requests, compare with the branch each one goes into, and post on them if you let them. Agents never get the token. Projects on GitHub keep using gh.",
+      url: "https://bitbucket.yourcompany.com", urlHelp: "The page you open in the browser. git keeps its own sign-in.", who: "",
+      whoLabel: "User name", whoHelp: "Leave empty for an HTTP access token.",
+      tokenHelp: "Your profile, Manage account, HTTP access tokens. Read access to repositories is enough, also for commenting." },
+  ];
+  const links = {};
+
+  function linkCard(k) {
+    const cur = links[k.id], at = "/api/" + k.id;
+    if (!cur) {
+      api("GET", at).then((j) => { links[k.id] = j; if (tab === "clis" && !draft && !runId) draw(); }).catch((e) => { error = e.message; });
       return el("div", { class: "set-loading", text: "Loading…" });
     }
-    const status = el("div", { class: "status-line", "data-for": "jira" });
-    const url = text(jira.url, () => {}, { placeholder: "https://yourteam.atlassian.net" });
-    const email = text(jira.email, () => {}, { placeholder: "you@company.com", autocomplete: "off" });
-    const token = el("input", { type: "password", autocomplete: "off", placeholder: jira.hasToken ? "Saved. Leave empty to keep it" : "" });
-    const projects = text((jira.projects || []).join(", "), () => {}, { placeholder: "Any, e.g. PAY, SHOP" });
-    const put = (b) => api("PUT", "/api/jira", b);
-    return el("div", { class: "fl-card" }, [
-      el("div", { class: "toolbar" }, [el("span", { class: "fl-name", text: "Jira" }), el("span", { class: "chip" + (jira.hasToken ? " ok" : ""), text: jira.hasToken ? "connected" : "not connected" }), el("span", { class: "spacer" }),
-        jira.hasToken ? el("button", { class: "btn xs", text: "Disconnect", onclick: async () => {
-          if (!(await confirmDialog("Remove the Jira connection and its token?", { okLabel: "Remove", danger: true }))) return;
-          await put({ url: "" }); jira = null; draw();
+    const status = el("div", { class: "status-line", "data-for": k.id });
+    const url = text(cur.url, () => {}, { placeholder: k.url });
+    const user = text(cur[k.user], () => {}, { placeholder: k.who, autocomplete: "off" });
+    const token = el("input", { type: "password", autocomplete: "off", placeholder: cur.hasToken ? "Saved. Leave empty to keep it" : "" });
+    const projects = k.id === "jira" ? text((cur.projects || []).join(", "), () => {}, { placeholder: "Any, e.g. PAY, SHOP" }) : null;
+    return el("div", { class: "fl-card", "data-link": k.id }, [
+      el("div", { class: "toolbar" }, [el("span", { class: "fl-name", text: k.name }), el("span", { class: "chip" + (cur.hasToken ? " ok" : ""), text: cur.hasToken ? "connected" : "not connected" }), el("span", { class: "spacer" }),
+        cur.hasToken ? el("button", { class: "btn xs", text: "Disconnect", onclick: async () => {
+          if (!(await confirmDialog(`Remove the ${k.name} connection and its token?`, { okLabel: "Remove", danger: true }))) return;
+          await api("PUT", at, { url: "" }); delete links[k.id]; draw();
         } }) : null]),
-      el("div", { class: "set-note", text: "Reviews then read the ticket named in the branch, title, description or commits, with its acceptance criteria and comments. Devtil fetches it: agents get the text, never the token. It only reads." }),
+      el("div", { class: "set-note", text: k.about }),
       el("div", { class: "fl-fields" }, [
-        field("Address", "", url),
-        field("Email", "Leave empty for Jira Data Center", email),
-        field("Token", "Cloud: an API token from your Atlassian account. Data Center: a personal access token.", token),
-        field("Project keys", "If set, pay-12 in small letters counts too, and other keys are ignored.", projects)]),
-      el("div", { class: "toolbar" }, [el("button", { class: "btn fl-jira-save", text: "Save and check", onclick: async (e) => {
-        const b = e.currentTarget; b.disabled = true; setStatus(status, "Asking Jira…", "busy");
+        field("Address", k.urlHelp, url), field(k.whoLabel, k.whoHelp, user), field("Token", k.tokenHelp, token),
+        projects ? field("Project keys", "If set, pay-12 in small letters counts too, and other keys are ignored.", projects) : null]),
+      el("div", { class: "toolbar" }, [el("button", { class: "btn fl-link-save", text: "Save and check", onclick: async (e) => {
+        const b = e.currentTarget; b.disabled = true; setStatus(status, `Asking ${k.name}…`, "busy");
         try {
-          await put({ url: url.value, email: email.value, token: token.value, projects: projects.value.split(",") });
-          const { account } = await api("POST", "/api/jira/test");
-          jira = await api("GET", "/api/jira"); draw();
-          setStatus(root.querySelector("[data-for=jira]"), "Signed in as " + account, "ok");
+          await api("PUT", at, { url: url.value, [k.user]: user.value, token: token.value, ...(projects ? { projects: projects.value.split(",") } : {}) });
+          const { account } = await api("POST", at + "/test");
+          links[k.id] = await api("GET", at); draw();
+          setStatus(root.querySelector(`[data-for=${k.id}]`), "Signed in as " + account, "ok");
         } catch (err) { setStatus(status, err.message, "err"); b.disabled = false; }
       } })]),
       status]);
@@ -587,7 +599,7 @@ Leave out a heading that no step covered. Do not quote the ticket at length. Do 
     return [
       el("p", { class: "set-lead", text: "Devtil runs these with the sign-in they already have, so runs count against your own plan. Each gets only the environment variables it needs, works read-only unless a step may edit, and never a flag that skips permissions." }),
       el("div", { class: "status-line", "data-for": "settings" }),
-      jiraCard(),
+      ...LINKS.map(linkCard),
       el("div", { class: "fl-list" }, clis.map((c) => {
         const status = el("div", { class: "status-line" });
         return el("div", { class: "fl-card" }, [
