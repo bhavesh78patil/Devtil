@@ -410,6 +410,10 @@ Picking one opens it in the editor and adds the agents it needs.
 - **Findings** become comments under Code Graph → Branch review. A workflow
   can also post them on the pull request, in your name. Only *Review new pull
   requests* starts with that ticked; look at it before you create it.
+- **Retry failed steps** keeps the steps that worked and does the rest again, on
+  the same commit and on the branch with the changes so far, your own corrections
+  there included. Edit the workflow first if a step's task was the problem. If
+  there are new commits, it asks you to run the whole workflow instead.
 - **Spending limits** per run, day and month are under *CLIs & connections*.
   Claude Code reports its costs and is stopped mid-step at the limit. Other CLIs
   report none, so say what one call should count for; steps running side by side

@@ -553,12 +553,16 @@ Leave out a heading that no step covered. Do not quote the ticket at length. Do 
     const cost = r.steps.reduce((n, s) => n + (s.cost || 0), 0), guessed = r.steps.some((s) => s.estimated);
     return [
       el("div", { class: "toolbar" }, [back, el("span", { class: "fl-name", text: r.flowName }), el("span", { class: `fl-st ${r.status}`, text: r.status }), el("span", { class: "spacer" }),
-        busy(r) ? act("Stop", "danger", "cancel") : f ? el("button", { class: "btn", text: "Run again", onclick: () => runDialog(f, status) }) : null]),
+        busy(r) ? act("Stop", "danger", "cancel") : null, !busy(r) && f && r.status !== "done" && r.steps.some((s) => s.status === "done") ? el("button", { class: "btn primary", text: "Retry failed steps", title: "Keeps the steps that worked and does the rest again, on the same commit", onclick: async (e) => {
+          const b = e.currentTarget; b.disabled = true;
+          try { openRun((await api("POST", `/api/runs/${r.id}/retry`)).id); } catch (err) { setStatus(status, err.message, "err"); b.disabled = false; }
+        } }) : null, !busy(r) && f ? el("button", { class: "btn", text: "Run again", onclick: () => runDialog(f, status) }) : null]),
       status,
       r.error ? el("div", { class: "set-note warn", text: r.error }) : null,
       el("div", { class: "ag-card-meta", text: [r.pr ? `#${r.pr.number} ${r.pr.title}` : "", r.branch ? `${r.branch} @ ${(r.commit || "").slice(0, 10)}` : "", clock(r.created), took(r.created, r.ended),
         cost >= 0.005 ? `about $${cost.toFixed(2)}${guessed ? ", partly your estimate" : ""}` : "", r.posted ? "posted on the pull request" : ""].filter(Boolean).join(" · ") }),
       (r.tickets || []).length ? el("div", { class: "toolbar" }, r.tickets.map((t) => el("a", { class: "fl-ticket", href: t.url, target: "_blank", rel: "noopener noreferrer" }, [el("b", { text: t.key }), " " + t.title]))) : null,
+      r.retryOf ? el("div", { class: "set-note" }, ["Goes on from ", el("a", { href: "#", text: "an earlier run", onclick: (e) => { e.preventDefault(); openRun(r.retryOf); } }), ". Steps marked as kept are its results."]) : null,
       r.noTicket ? el("div", { class: "set-note", text: "Ticket not read: " + r.noTicket + "." }) : null,
       r.workBranch ? el("div", { class: "ag-tip" }, [el("p", { text: `Changes are on the local branch ${r.workBranch}. Nothing was pushed. Look at them with:` }),
         el("div", { class: "toolbar" }, [el("code", { text: `git diff ${(r.commit || "").slice(0, 10)}..${r.workBranch}` }), el("button", { class: "btn xs", text: "Copy", onclick: (e) => copyText(`git diff ${(r.commit || "").slice(0, 10)}..${r.workBranch}`, e.currentTarget) })])]) : null,
@@ -568,7 +572,7 @@ Leave out a heading that no step covered. Do not quote the ticket at length. Do 
         return el("div", { class: "fl-card", id: "fl-step-" + s.id }, [
           el("div", { class: "toolbar" }, [
             el("span", { class: `fl-st ${s.status}`, text: s.status === "waiting" ? "waiting for you" : s.status }), el("span", { class: "fl-name", text: s.name }),
-            el("span", { class: "ag-mem-when", text: [s.cli, s.started ? took(s.started, s.ended) : "", s.cost >= 0.005 ? `${s.estimated ? "~" : ""}$${s.cost.toFixed(2)}` : ""].filter(Boolean).join(" · ") }),
+            s.kept ? el("span", { class: "chip", text: "kept" }) : null, el("span", { class: "ag-mem-when", text: [s.cli, s.started ? took(s.started, s.ended) : "", s.cost >= 0.005 ? `${s.estimated ? "~" : ""}$${s.cost.toFixed(2)}` : ""].filter(Boolean).join(" · ") }),
             el("span", { class: "spacer" }),
             s.status === "waiting" ? act("Decline", "", `steps/${s.id}/decline`) : null,
             s.status === "waiting" ? act("Approve", "primary", `steps/${s.id}/approve`) : null,

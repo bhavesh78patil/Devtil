@@ -44,6 +44,7 @@ type target struct {
 	baseRef string
 	work    string // branch created for edits
 	owned   bool   // dir is a worktree Devtil made
+	changed bool   // work holds an earlier run's changes
 	strip   []string
 }
 
@@ -261,6 +262,9 @@ func (e *Engine) prepare(ctx context.Context, r *Run, f Flow) (*target, error) {
 		return nil, err
 	}
 	t.commit = strings.TrimSpace(out)
+	if err := t.same(r); err != nil {
+		return nil, err
+	}
 	if t.base == "" {
 		if b := codegraph.DefaultBase(repo, t.commit); b != "" {
 			if mb, err := e.git(ctx, repo, "merge-base", b, t.commit); err == nil {
@@ -284,9 +288,16 @@ func (e *Engine) prepare(ctx context.Context, r *Run, f Flow) (*target, error) {
 	if f.edits() {
 		t.work = "devtil/" + f.ID + "-" + r.ID
 		add = []string{"worktree", "add", "--quiet", "-b", t.work, t.dir, t.commit}
+		if r.RetryOf != "" && r.WorkBranch != "" {
+			t.work = r.WorkBranch
+			if _, err := e.git(ctx, repo, "merge-base", "--is-ancestor", t.commit, "refs/heads/"+t.work); err != nil {
+				return nil, fmt.Errorf("the branch %s with the changes so far is gone or was rebuilt: run it again instead", t.work)
+			}
+			add, t.changed = []string{"worktree", "add", "--quiet", t.dir, t.work}, true
+		}
 	}
 	if _, err := e.git(ctx, repo, add...); err != nil {
-		return nil, err
+		return nil, inUse(err, t.work)
 	}
 	if r.PR != nil {
 		config := append([]string{}, agentConfig...)

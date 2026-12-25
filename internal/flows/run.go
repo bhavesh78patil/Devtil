@@ -51,6 +51,10 @@ type StepRun struct {
 	Estimated bool `json:"estimated,omitempty"`
 	// Checks are what Devtil ran itself, over all tries.
 	Checks []CheckRun `json:"checks,omitempty"`
+	// Key says what the step was told to do. Kept is one taken over from the
+	// run this one retries.
+	Key  string `json:"key,omitempty"`
+	Kept bool   `json:"kept,omitempty"`
 }
 
 // Run is one execution of a workflow.
@@ -58,7 +62,8 @@ type Run struct {
 	ID       string `json:"id"`
 	FlowID   string `json:"flowId"`
 	FlowName string `json:"flowName"`
-	Trigger  string `json:"trigger"` // manual, agent, schedule or pr
+	Trigger  string `json:"trigger"` // manual, agent, schedule, pr or retry
+	RetryOf  string `json:"retryOf,omitempty"`
 	Status   string `json:"status"`
 	Created  string `json:"created"`
 	Ended    string `json:"ended,omitempty"`
@@ -333,15 +338,26 @@ func (e *Engine) Start(flowID, trigger, branch, input string, pr *PR) (Run, erro
 	if pr == nil && f.Trigger.Kind == PRs && trigger != "manual" && trigger != "agent" {
 		return Run{}, errors.New("this workflow needs a pull request")
 	}
+	return e.start(f, &Run{Trigger: trigger, Workspace: f.Workspace, Branch: branch, PR: pr, Input: clipText(strings.TrimSpace(input), 20_000)}, nil, nil)
+}
+
+// start fills in and begins a run. kept are steps that are done already, and
+// first is called before anything runs.
+func (e *Engine) start(f Flow, r *Run, first func(), kept map[string]StepRun) (Run, error) {
 	id := make([]byte, 3)
 	if _, err := rand.Read(id); err != nil {
 		return Run{}, err
 	}
 	now := time.Now()
-	r := &Run{ID: now.UTC().Format("20060102-150405-") + hex.EncodeToString(id), FlowID: f.ID, FlowName: f.Name, Trigger: trigger,
-		Status: Running, Created: stamp(now), Workspace: f.Workspace, Branch: branch, PR: pr, Input: clipText(strings.TrimSpace(input), 20_000)}
+	r.ID = now.UTC().Format("20060102-150405-") + hex.EncodeToString(id)
+	r.FlowID, r.FlowName, r.Status, r.Created = f.ID, f.Name, Running, stamp(now)
 	for _, s := range f.Steps {
-		r.Steps = append(r.Steps, StepRun{ID: s.ID, Name: s.Name, Agent: s.Agent, Status: Pending})
+		st, ok := kept[s.ID]
+		if !ok {
+			st = StepRun{ID: s.ID, Agent: s.Agent, Status: Pending}
+		}
+		st.Name, st.Key = s.Name, s.key()
+		r.Steps = append(r.Steps, st)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	a := &active{run: r, flow: f, cancel: cancel, gates: map[string]chan bool{}}
@@ -359,9 +375,12 @@ func (e *Engine) Start(flowID, trigger, branch, input string, pr *PR) (Run, erro
 		cancel()
 		return Run{}, errors.New(err.Error() + ". Raise it under CLIs & connections to go on")
 	}
+	if first != nil {
+		first()
+	}
 	e.active[r.ID] = a
 	e.persist(r)
-	e.record(r, f.Name, "started a run", "by: "+trigger, nil)
+	e.record(r, f.Name, "started a run", "by: "+r.Trigger, nil)
 	e.wg.Add(1)
 	go func() {
 		defer e.wg.Done()
@@ -436,6 +455,9 @@ func (e *Engine) execute(ctx context.Context, a *active) {
 	e.update(a, func(r *Run) { r.Repo, r.Branch, r.Commit = t.repo, t.branch, t.commit })
 
 	x := &execution{e: e, a: a, t: t, branch: t.branch}
+	if t.changed { // by the run this one goes on from
+		x.branch, t.base = t.work, t.commit
+	}
 	done := map[string]chan struct{}{}
 	for _, s := range f.Steps {
 		done[s.ID] = make(chan struct{})
@@ -560,6 +582,9 @@ func (x *execution) tell(ctx context.Context, s Step, in *promptInput) {
 
 func (x *execution) step(ctx context.Context, i int, s Step) {
 	e, a := x.e, x.a
+	if a.run.Steps[i].Kept {
+		return
+	}
 	set := func(fn func(s *StepRun)) { e.update(a, func(r *Run) { fn(&r.Steps[i]) }) }
 	end := func(status, why string) {
 		set(func(s *StepRun) { s.Status, s.Error, s.Ended = status, why, stamp(time.Now()) })
@@ -728,6 +753,7 @@ func (x *execution) call(ctx context.Context, i int, s Step, prior []StepRun) (r
 			x.known.Lock()
 			x.impacted = nil
 			x.known.Unlock()
+			e.update(x.a, func(r *Run) { r.WorkBranch = x.t.work }) // known also if Devtil is closed now
 			notes = append(notes, "Changes are on "+x.t.work+".")
 		} else if cerr == nil && len(notes) == 0 {
 			notes = append(notes, "It changed no files.")

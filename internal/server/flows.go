@@ -169,6 +169,7 @@ func (s *Server) flowRoutes(mux *http.ServeMux) {
 		run, logs, err := s.flows.Run(r.PathValue("id"))
 		return map[string]any{"run": run, "logs": logs}, err
 	})
+	handle("POST /api/runs/{id}/retry", func(r *http.Request) (any, error) { return s.flows.Retry(r.PathValue("id")) })
 	handle("POST /api/runs/{id}/cancel", func(r *http.Request) (any, error) { return ok, s.flows.Cancel(r.PathValue("id")) })
 	handle("POST /api/runs/{id}/steps/{step}/{answer}", func(r *http.Request) (any, error) {
 		a := r.PathValue("answer")
