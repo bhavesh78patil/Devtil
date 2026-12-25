@@ -386,6 +386,7 @@ Leave out a heading that no step covered. Do not quote the ticket at length. Do 
     const save = async () => {
       try {
         const { id, ...body } = f;
+        body.steps = f.steps.map(({ justChecks, ...s }) => s);
         await api(id ? "PUT" : "POST", id ? "/api/flows/" + id : "/api/flows", body);
         draft = null; tab = "flows";
         await load(); draw();
@@ -421,25 +422,70 @@ Leave out a heading that no step covered. Do not quote the ticket at length. Do 
             f.steps.push({ id: "step-" + n, name: "Step " + n, access: "read", task: "", after: f.steps.length ? [f.steps[f.steps.length - 1].id] : [] });
             draw();
           } }),
+          el("button", { class: "btn", text: "+ Add checks", title: "Devtil runs your build, lint and tests itself, and later steps get the result", onclick: () => {
+            let n = 1;
+            while (f.steps.some((s) => s.id === "checks" + (n > 1 ? "-" + n : ""))) n++;
+            f.steps.push({ id: "checks" + (n > 1 ? "-" + n : ""), name: "Checks", access: "read", task: "", checks: [], justChecks: true, after: [] });
+            draw();
+          } }),
         ]),
       ]),
     ];
   }
 
+  // Commands Devtil runs itself, one to a line.
+  function checksField(f, s) {
+    const box = el("textarea", { class: "fl-task fl-checks", rows: String(Math.max(2, (s.checks || []).length + 1)), spellcheck: "false", placeholder: "One per line, e.g.\ngo test ./..." });
+    box.value = (s.checks || []).join("\n");
+    box.addEventListener("input", () => { s.checks = box.value.split("\n").map((x) => x.trim()).filter(Boolean); });
+    const note = el("div", { class: "set-note" });
+    return el("div", { class: "ag-field" }, [
+      el("span", { class: "set-row-label", text: "Checks Devtil runs" }), box,
+      el("span", { class: "set-row-help", text: (s.access === "edit" ? "After it has edited. If one fails, the agent gets the output and tries again. " : "In order, up to the first that fails. The steps after this get the result. ") + "They run code from the repository on your computer, in a copy of it, so list the install command first if the project needs one. Never for pull requests from forks." }),
+      el("div", { class: "toolbar" }, [
+        el("button", { class: "btn xs", type: "button", text: "Suggest", onclick: async () => {
+          try {
+            const { checks } = await api("GET", `/api/checks?workspace=${encodeURIComponent(f.workspace)}&repo=${encodeURIComponent(f.repo || "")}`);
+            if (!checks.length) { note.textContent = "Nothing familiar at the top of this repository."; return; }
+            s.checks = [...new Set([...(s.checks || []), ...checks])]; draw();
+          } catch (e) { note.textContent = e.message; }
+        } }),
+        s.access === "edit" ? el("span", { class: "set-row-help", text: "More tries when one fails:" }) : null,
+        s.access === "edit" ? select([["-1", "None"], ["1", "1"], ["2", "2"], ["3", "3"], ["5", "5"]], String(s.tries || 2), (v) => { s.tries = Number(v); }) : null]),
+      note]);
+  }
+
+  function checkCard(f, s, i) {
+    return el("div", { class: "fl-card" }, [stepHead(f, s, i), checksField(f, s), afterRow(f, s)]);
+  }
+
+  function stepHead(f, s, i) {
+    return el("div", { class: "toolbar" }, [
+      text(s.name, (v) => { s.name = v; }, { "aria-label": "Step name", class: "fl-step-name" }), el("span", { class: "spacer" }),
+      f.steps.length > 1 ? el("button", { class: "btn xs", text: "Remove", onclick: () => {
+        f.steps.splice(i, 1);
+        for (const x of f.steps) x.after = (x.after || []).filter((d) => d !== s.id);
+        draw();
+      } }) : null]);
+  }
+
+  function afterRow(f, s) {
+    const others = f.steps.filter((x) => x !== s);
+    return others.length ? el("div", { class: "toolbar" }, [el("span", { class: "set-row-help", text: "Starts after:" }), ...others.map((o) =>
+      check(o.name || o.id, (s.after || []).includes(o.id), (on) => { s.after = on ? [...(s.after || []), o.id] : (s.after || []).filter((d) => d !== o.id); draw(); }))]) : null;
+  }
+
+  // A step without an agent and task that has a list of checks, if only an empty one.
+  const onlyChecks = (s) => !s.agent && !(s.task || "").trim() && s.access !== "edit" && !!s.checks && !s.cli;
+
   function stepCard(f, s, i) {
+    if (s.justChecks ??= onlyChecks(s)) return checkCard(f, s, i);
     const cli = (clis || []).find((c) => c.id === (s.cli || f.cli));
     const task = el("textarea", { class: "fl-task", rows: "4", placeholder: s.agent ? "What to do in this step. Empty: what its instructions say." : "What to do in this step" });
     task.value = s.task || "";
     task.addEventListener("input", () => { s.task = task.value; });
-    const others = f.steps.filter((x) => x !== s);
     return el("div", { class: "fl-card" }, [
-      el("div", { class: "toolbar" }, [
-        text(s.name, (v) => { s.name = v; }, { "aria-label": "Step name", class: "fl-step-name" }), el("span", { class: "spacer" }),
-        f.steps.length > 1 ? el("button", { class: "btn xs", text: "Remove", onclick: () => {
-          f.steps.splice(i, 1);
-          for (const x of f.steps) x.after = (x.after || []).filter((d) => d !== s.id);
-          draw();
-        } }) : null]),
+      stepHead(f, s, i),
       el("div", { class: "fl-fields" }, [
         field("Agent", "", select([["", "None, just the task"], ...ctx.agents().map((a) => [a.slug, a.name])], s.agent, (v) => { s.agent = v; draw(); })),
         field("CLI", "", select(cliOptions("The workflow's"), s.cli, (v) => { s.cli = v; draw(); })),
@@ -447,15 +493,14 @@ Leave out a heading that no step covered. Do not quote the ticket at length. Do 
         field("Minutes at most", "", text(s.timeout || 20, (v) => { s.timeout = Number(v) || 0; }, { type: "number", min: "1" })),
       ]),
       task,
-      others.length ? el("div", { class: "toolbar" }, [el("span", { class: "set-row-help", text: "Starts after:" }), ...others.map((o) =>
-        check(o.name || o.id, (s.after || []).includes(o.id), (on) => { s.after = on ? [...(s.after || []), o.id] : (s.after || []).filter((d) => d !== o.id); draw(); }))]) : null,
+      afterRow(f, s),
       el("div", { class: "toolbar" }, [el("span", { class: "set-row-help", text: "Tell it:" }),
         check("The changes", s.diff, (v) => { s.diff = v; }, "The branch's diff"),
         check("What was asked for", s.ticket, (v) => { s.ticket = v; }, "The Jira ticket, the pull request's text and checks, and the commits"),
         check("Impact on the target", s.impact, (v) => { s.impact = v; }, "What the code graphs of both branches say: broken callers, changes on both sides, new dependencies, removed tests"),
         check("Coding standards", s.standards, (v) => { s.standards = v; }, "AGENTS.md, CONTRIBUTING.md, style guides and the like, as they were before the change")]),
       el("div", { class: "toolbar" }, [
-        check("May edit files", s.access === "edit", (v) => { s.access = v ? "edit" : "read"; if (!v) s.commands = []; draw(); }, "Works on a copy of the repository, on a new branch. Never pushed."),
+        check("May edit files", s.access === "edit", (v) => { s.access = v ? "edit" : "read"; if (!v) { s.commands = []; delete s.checks; } draw(); }, "Works on a copy of the repository, on a new branch. Never pushed."),
         check("Ask me first", s.approve, (v) => { s.approve = v; draw(); }, "Waits until you approve"),
         check("Only if comments are open", s.ifOpen, (v) => { s.ifOpen = v; }, "Skipped when the branch has no open must or should comments"),
         check("Even if an earlier step failed", s.always, (v) => { s.always = v; }),
@@ -464,6 +509,7 @@ Leave out a heading that no step covered. Do not quote the ticket at length. Do 
       s.allTools && s.agent ? el("div", { class: "set-note warn", text: "This agent will be able to use its Devtil tools that write, without asking you each time." }) : null,
       s.access === "edit" ? field("Commands it may run", "Separate with commas. They run code from the repository. Without them it can edit but not test.",
         text((s.commands || []).join(", "), (v) => { s.commands = v.split(",").map((x) => x.trim()).filter(Boolean); }, { placeholder: "e.g. go test, npm test" })) : null,
+      s.access === "edit" ? checksField(f, s) : null,
       cli && cli.note ? el("div", { class: "set-note" + (s.access === "edit" && !cli.edits ? " warn" : ""), text: cli.note }) : null,
     ]);
   }
@@ -528,7 +574,10 @@ Leave out a heading that no step covered. Do not quote the ticket at length. Do 
           s.note ? el("div", { class: "set-note", text: s.note }) : null,
           s.error ? el("div", { class: "set-note warn", text: s.error }) : null,
           shown && log ? el("pre", { class: "set-code fl-log", text: log }) : null,
-          s.output ? el("div", { class: "fl-out", text: s.output }) : null,
+          (s.checks || []).length ? el("div", { class: "fl-checklist" }, s.checks.map((c) => el("details", {}, [
+            el("summary", {}, [el("span", { class: "fl-st " + (c.ok ? "done" : "failed"), text: c.ok ? "passed" : "failed" }), " ", el("code", { text: c.command }), el("span", { class: "ag-mem-when", text: ` ${c.seconds}s${s.checks.some((x) => x.try > 1) ? " · try " + c.try : ""}` })]),
+            el("pre", { class: "set-code fl-log", text: c.output || "Nothing to show: only the output of a failed check is kept here. The log has the rest." })]))) : null,
+          s.output && !(s.checks && !s.agent && !s.cli) ? el("div", { class: "fl-out", text: s.output }) : null,
         ]);
       }),
       el("div", { class: "set-note", text: "Review comments from this run are in the Code Graph tool, under Branch review, on the branch named above." }),

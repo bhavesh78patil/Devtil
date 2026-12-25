@@ -401,6 +401,12 @@ Picking one opens it in the editor and adds the agents it needs.
   Each workflow has a limit per day, and *Pause schedules* stops them all.
 - **Changes** happen on a copy of the repository, never in your checkout, and
   are committed to a new local branch `devtil/…`. Nothing is pushed.
+- **Checks.** Give an editing step the commands that prove a change works, such
+  as `go test ./...`. Devtil runs them itself, and hands what fails back to the
+  agent for a few more tries. *+ Add checks* makes a step of checks alone, for a
+  review: later steps get the result. *Suggest* reads them off the project. They
+  run in a copy of the repository, so list the install command first if there is
+  one, and changes you have not committed are not in it.
 - **Findings** become comments under Code Graph → Branch review. A workflow
   can also post them on the pull request, in your name. Only *Review new pull
   requests* starts with that ticked; look at it before you create it.

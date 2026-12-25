@@ -68,7 +68,12 @@ type Step struct {
 	// Commands the step may run without being asked, e.g. "go test". Only
 	// for steps that edit.
 	Commands []string `json:"commands,omitempty"`
-	Diff     bool     `json:"diff,omitempty"` // include the branch's changes
+	// Checks are commands Devtil runs after the step has edited, or all there
+	// is to a step without an agent and task. Tries is how often the agent
+	// may have another go at what fails; negative is not at all.
+	Checks []string `json:"checks,omitempty"`
+	Tries  int      `json:"tries,omitempty"`
+	Diff   bool     `json:"diff,omitempty"` // include the branch's changes
 	// What else Devtil works out and tells the step.
 	Ticket    bool `json:"ticket,omitempty"`    // pull request text, commits, checks and Jira tickets
 	Impact    bool `json:"impact,omitempty"`    // the code graph against the target branch
@@ -185,8 +190,8 @@ func (f *Flow) Normalize() error {
 		if s.Name = strings.TrimSpace(s.Name); s.Name == "" {
 			s.Name = s.ID
 		}
-		if s.Agent == "" && strings.TrimSpace(s.Task) == "" {
-			return fmt.Errorf("step %q needs an agent or a task", s.Name)
+		if s.Agent == "" && strings.TrimSpace(s.Task) == "" && len(s.Checks) == 0 {
+			return fmt.Errorf("step %q needs an agent, a task or checks", s.Name)
 		}
 		if s.Model != "" && !modelOK.MatchString(s.Model) {
 			return fmt.Errorf("%q is not a model name", s.Model)
@@ -201,21 +206,24 @@ func (f *Flow) Normalize() error {
 			s.Timeout = defaultTimeout
 		}
 		s.Timeout = min(s.Timeout, 240)
-		cmds := []string{}
-		for _, c := range s.Commands {
-			if c = strings.Join(strings.Fields(c), " "); c == "" {
-				continue
-			}
-			if s.Access != Edit {
-				return fmt.Errorf("step %q only reads, so it cannot run commands", s.Name)
-			}
-			name := strings.ToLower(filepath.Base(strings.Fields(c)[0]))
-			if !commandOK.MatchString(c) || forbiddenCommands[strings.TrimSuffix(name, ".exe")] {
-				return fmt.Errorf("%q cannot be allowed for an unattended step", c)
-			}
-			cmds = append(cmds, c)
+		var err error
+		if s.Commands, err = commands(s.Commands); err != nil {
+			return err
 		}
-		s.Commands = cmds
+		if s.Checks, err = commands(s.Checks); err != nil {
+			return err
+		}
+		if s.onlyChecks() {
+			s.Access, s.Commands, s.IfOpen = Read, nil, false
+		} else if s.Access != Edit && len(s.Commands) > 0 {
+			return fmt.Errorf("step %q only reads, so it cannot run commands", s.Name)
+		} else if s.Access != Edit && len(s.Checks) > 0 {
+			return fmt.Errorf("step %q only reads, so there is nothing of its own to check: give the checks a step without an agent and task", s.Name)
+		}
+		if s.Tries == 0 && len(s.Checks) > 0 {
+			s.Tries = defaultTries
+		}
+		s.Tries = min(s.Tries, maxTries)
 	}
 	// every dependency exists, and there is no way round in a circle
 	state := map[string]int{}
@@ -246,6 +254,30 @@ func (f *Flow) Normalize() error {
 		}
 	}
 	return nil
+}
+
+func commands(list []string) ([]string, error) {
+	out := []string{}
+	for _, c := range list {
+		if c = strings.Join(strings.Fields(c), " "); c == "" {
+			continue
+		}
+		name := strings.ToLower(filepath.Base(strings.Fields(c)[0]))
+		if !commandOK.MatchString(c) || forbiddenCommands[strings.TrimSuffix(name, ".exe")] {
+			return nil, fmt.Errorf("%q cannot be allowed for an unattended step", c)
+		}
+		out = append(out, c)
+	}
+	return out, nil
+}
+
+func (f Flow) checks() bool {
+	for _, s := range f.Steps {
+		if len(s.Checks) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func (f Flow) edits() bool {

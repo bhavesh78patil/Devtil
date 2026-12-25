@@ -273,7 +273,7 @@ func (e *Engine) prepare(ctx context.Context, r *Run, f Flow) (*target, error) {
 	if t.base == "" {
 		t.base = t.commit
 	}
-	if !f.edits() && rev == "HEAD" {
+	if !f.edits() && !f.checks() && rev == "HEAD" {
 		return t, nil // read where the developer works, uncommitted changes included
 	}
 	t.dir, t.owned = filepath.Join(e.dir, "worktrees", r.ID), true

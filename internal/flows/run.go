@@ -45,6 +45,8 @@ type StepRun struct {
 	Error   string  `json:"error,omitempty"`
 	Note    string  `json:"note,omitempty"`
 	Cost    float64 `json:"cost,omitempty"`
+	// Checks are what Devtil ran itself, over all tries.
+	Checks []CheckRun `json:"checks,omitempty"`
 }
 
 // Run is one execution of a workflow.
@@ -591,7 +593,7 @@ func (x *execution) step(ctx context.Context, i int, s Step) {
 		}
 		set(func(s *StepRun) { s.Status = Pending })
 	}
-	if s.Access == Edit {
+	if s.Access == Edit || len(s.Checks) > 0 { // a check may write, too
 		x.files.Lock()
 		defer x.files.Unlock()
 	} else {
@@ -625,6 +627,18 @@ func (x *execution) step(ctx context.Context, i int, s Step) {
 
 func (x *execution) call(ctx context.Context, i int, s Step, prior []StepRun) (res result, note string, err error) {
 	e, r := x.e, x.a.run
+	logDir := filepath.Join(e.runDir(), r.ID)
+	if err := os.MkdirAll(logDir, 0o700); err != nil {
+		return res, "", err
+	}
+	var log io.Writer = io.Discard
+	if f, ferr := os.OpenFile(filepath.Join(logDir, s.ID+".log"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600); ferr == nil {
+		defer f.Close()
+		log = f
+	}
+	if s.onlyChecks() {
+		return x.runChecks(ctx, i, s, log)
+	}
 	id := s.CLI
 	if id == "" {
 		id = x.a.flow.CLI
@@ -669,20 +683,12 @@ func (x *execution) call(ctx context.Context, i int, s Step, prior []StepRun) (r
 	}
 	in.base = x.base()
 	x.tell(ctx, s, &in)
-	logDir := filepath.Join(e.runDir(), r.ID)
-	if err := os.MkdirAll(logDir, 0o700); err != nil {
-		return res, "", err
-	}
-	var log io.Writer = io.Discard
-	if f, ferr := os.OpenFile(filepath.Join(logDir, s.ID+".log"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600); ferr == nil {
-		defer f.Close()
-		log = f
-	}
 	stepCtx, cancel := context.WithTimeout(ctx, time.Duration(s.Timeout)*time.Minute)
 	defer cancel()
-	res, err = e.invoke(stepCtx, t, bin, call{dir: x.t.dir, tmp: tmp, prompt: e.mask(buildPrompt(in)), model: s.Model, edit: s.Access == Edit, commands: s.Commands, mcp: url}, log)
+	c := call{dir: x.t.dir, tmp: tmp, prompt: e.mask(buildPrompt(in)), model: s.Model, edit: s.Access == Edit, commands: s.Commands, mcp: url}
+	res, err = e.invoke(stepCtx, t, bin, c, log)
 	notes := []string{}
-	if s.Access == Edit && x.t.owned {
+	keep := func() {
 		// also after a failure or a stop: half a change on a branch can be
 		// looked at, one in a deleted folder is lost
 		changed, cerr := e.commit(context.WithoutCancel(ctx), x.t, s.Name+" (Devtil workflow "+x.a.flow.Name+")")
@@ -697,8 +703,58 @@ func (x *execution) call(ctx context.Context, i int, s Step, prior []StepRun) (r
 			x.impacted = nil
 			x.known.Unlock()
 			notes = append(notes, "Changes are on "+x.t.work+".")
-		} else if cerr == nil {
+		} else if cerr == nil && len(notes) == 0 {
 			notes = append(notes, "It changed no files.")
+		}
+	}
+	if s.Access == Edit && x.t.owned {
+		keep()
+	}
+	switch {
+	case len(s.Checks) == 0 || err != nil:
+	case fork:
+		notes = append(notes, "The checks were not run, because this would run code from somebody's fork on your computer.")
+	default:
+		prompt := c.prompt
+		for try := 1; ; try++ {
+			bad, cerr := x.checks(ctx, i, s, try, log)
+			if cerr != nil {
+				err = cerr
+				break
+			}
+			if bad == nil {
+				n := "All checks passed."
+				if try > 1 {
+					n = fmt.Sprintf("All checks passed, after %d tries.", try)
+				}
+				notes = append(notes, n)
+				break
+			}
+			if try > s.Tries {
+				err = fmt.Errorf("%s still fails after %d tries", bad.Command, try)
+				if try == 1 {
+					err = fmt.Errorf("%s fails", bad.Command)
+				}
+				break
+			}
+			before := x.head(ctx)
+			fmt.Fprintf(log, "\n--- %s failed, try %d ---\n", bad.Command, try+1)
+			c.prompt = prompt + "\n\n" + e.mask(failure(r.ID, bad, s.Tries-try))
+			again, cancel := context.WithTimeout(ctx, time.Duration(s.Timeout)*time.Minute)
+			next, ierr := e.invoke(again, t, bin, c, log)
+			cancel()
+			next.cost += res.cost
+			if next.text == "" {
+				next.text = res.text
+			}
+			res, err = next, ierr
+			keep()
+			if err == nil && x.head(ctx) == before {
+				err = fmt.Errorf("%s fails, and the agent changed nothing about it", bad.Command)
+			}
+			if err != nil {
+				break
+			}
 		}
 	}
 	if err != nil || url != "" {
@@ -714,6 +770,12 @@ func (x *execution) call(ctx context.Context, i int, s Step, prior []StepRun) (r
 		notes = append(notes, n)
 	}
 	return res, strings.Join(notes, " "), ferr
+}
+
+// head is the commit the run's copy is at.
+func (x *execution) head(ctx context.Context) string {
+	out, _ := x.e.git(ctx, x.t.dir, "rev-parse", "HEAD")
+	return strings.TrimSpace(out)
 }
 
 // file stores the comments and memories of an agent that could not do so

@@ -156,6 +156,10 @@ func (s *Server) flowRoutes(mux *http.ServeMux) {
 		}
 		return startFlow(r.Context(), s.flows, "manual", r.PathValue("id"), in.Branch, in.Input, in.PR)
 	})
+	handle("GET /api/checks", func(r *http.Request) (any, error) {
+		list, err := s.flows.SuggestChecks(r.URL.Query().Get("workspace"), r.URL.Query().Get("repo"))
+		return map[string]any{"checks": list}, err
+	})
 	handle("GET /api/flows/{id}/prs", func(r *http.Request) (any, error) {
 		list, err := s.flows.OpenPRs(r.Context(), r.PathValue("id"))
 		return map[string]any{"prs": list}, err

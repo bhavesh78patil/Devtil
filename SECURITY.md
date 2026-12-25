@@ -147,8 +147,9 @@ What this does not cover:
   its folder. So is Codex in a reading step; in an editing one it can read the
   rest of the disk, except places known to hold keys and passwords. The others
   follow their own rules, and Devtil cannot limit a command of your own.
-- **A command you allow runs code from the repository** as you. `npm test`
-  does whatever the tests say. Be careful with branches you did not write.
+- **A command or check you allow runs code from the repository** as you.
+  `npm test` does whatever the tests say, also those an agent just wrote.
+  Checks get only basic environment variables, and never run for forks. Be careful with branches you did not write.
 - Masking works by pattern and can miss a secret.
 
 The API and MCP endpoint answer only to requests addressed to this computer,
