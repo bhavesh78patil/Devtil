@@ -94,6 +94,8 @@ window.DevtilAgents = (() => {
   let memories = null;       // memories of the selected agent
   let openMemory = null;     // { path, body, title, type } being viewed
 
+  let scores = [];           // how each reviewer's findings fared
+
   const space = () => ctx.getState();
   const selected = () => space().activeAgent || "";
 
@@ -101,6 +103,7 @@ window.DevtilAgents = (() => {
     try {
       const [list, mi] = await Promise.all([api("GET", "/api/agents"), info ? Promise.resolve(info) : api("GET", "/api/mcp/info")]);
       agents = list.agents || [];
+      scores = (await api("GET", "/api/code/quality").catch(() => ({}))).scores || [];
       info = mi;
       loadError = "";
     } catch (e) {
@@ -348,6 +351,26 @@ window.DevtilAgents = (() => {
     return `${location.origin}/mcp/agents/${slug}`;
   }
 
+  // How each reviewer's findings fared: accepted if resolved, wrong if the
+  // developer dismissed them.
+  function qualitySection() {
+    if (!scores.length) return null;
+    return el("section", { class: "home-section" }, [
+      el("div", { class: "home-section-head" }, [el("span", { class: "eyebrow", text: "Review quality · last 90 days" })]),
+      el("div", { class: "ag-scores" }, scores.map((s) => {
+        const good = s.byYou + s.byAgents, all = good + s.dismissed;
+        const row = el("div", { class: "ag-score" }, [
+          el("span", { class: "ag-score-name", text: s.author }),
+          el("span", { class: "ag-score-pct", text: s.percent == null ? "–" : s.percent + "%", title: s.percent == null ? "Shown once 5 findings are decided" : "Share of the decided findings that were accepted" }),
+          el("span", { class: "ag-score-bar", "aria-hidden": "true" }, [el("i", { style: `width:${all ? (100 * good) / all : 0}%` })]),
+          el("span", { class: "ag-card-meta", text: `${good} accepted (${s.byYou} by you, ${s.byAgents} fixed by agents) · ${s.dismissed} dismissed · ${s.open} open` })]);
+        if (!(s.wrong || []).length) return row;
+        return el("details", {}, [el("summary", {}, [row]), el("div", { class: "ag-wrong" }, s.wrong.map((w) => el("div", {}, [el("b", { text: w.title }), el("span", { class: "ag-card-meta", text: `  ${w.severity} · ${w.workspace} · ${w.path}` }), el("div", { text: w.note || "No reason given" })])))]);
+      })),
+      el("div", { class: "set-note", text: "Resolve and Dismiss in the Code Graph tool, under Branch review, decide this. Dismiss what is wrong, with a reason: the reviewer sees it next time. What people answer on GitHub or Bitbucket is not counted. Open a row for the findings you dismissed." }),
+    ]);
+  }
+
   function home() {
     const totalMem = agents.reduce((n, a) => n + (a.memories || 0), 0);
     const stat = (label, value, sub) => el("div", { class: "stat" }, [
@@ -384,6 +407,7 @@ window.DevtilAgents = (() => {
             ]),
           ]))),
       ]) : null,
+      qualitySection(),
       teamSection(),
       el("section", { class: "home-section" }, [
         el("div", { class: "home-section-head" }, [el("span", { class: "eyebrow quiet", text: "Start from a template" })]),

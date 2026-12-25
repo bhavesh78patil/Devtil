@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strconv"
+	"time"
 
 	"github.com/bhavesh78patil/devtil/internal/codegraph"
 )
@@ -19,6 +20,14 @@ func (s *Server) code() *codegraph.Store {
 }
 
 func (s *Server) codeRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/code/quality", func(w http.ResponseWriter, r *http.Request) {
+		list, err := s.code().Quality(time.Now().AddDate(0, 0, -90))
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		writeJSON(w, map[string]any{"scores": list})
+	})
 	mux.HandleFunc("GET /api/code/workspaces", func(w http.ResponseWriter, r *http.Request) {
 		list, err := s.code().Workspaces()
 		if err != nil {
