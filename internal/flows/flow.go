@@ -97,6 +97,7 @@ type Flow struct {
 	Trigger     Trigger `json:"trigger"`
 	Enabled     bool    `json:"enabled"` // whether the trigger is live
 	MaxPerDay   int     `json:"maxPerDay,omitempty"`
+	MaxCost     float64 `json:"maxCost,omitempty"` // dollars per run; 0 takes the one in the settings
 	PostToPR    bool    `json:"postToPR,omitempty"`
 	Steps       []Step  `json:"steps"`
 }
@@ -168,6 +169,7 @@ func (f *Flow) Normalize() error {
 	if t.Base != "" && !branchOK.MatchString(t.Base) {
 		return fmt.Errorf("%q is not a branch name", t.Base)
 	}
+	f.MaxCost = max(f.MaxCost, 0)
 	if f.MaxPerDay <= 0 {
 		f.MaxPerDay = defaultPerDay
 	}
@@ -335,6 +337,12 @@ type Settings struct {
 	Paths       map[string]string `json:"paths,omitempty"` // CLI id to executable
 	Env         []string          `json:"env,omitempty"`   // extra variable names to pass on
 	Custom      []CustomCLI       `json:"custom,omitempty"`
+	// Spending limits in dollars; 0 is none. CallCost is what a call counts
+	// for when its CLI does not say what it cost.
+	MaxRunCost   float64 `json:"maxRunCost,omitempty"`
+	MaxDayCost   float64 `json:"maxDayCost,omitempty"`
+	MaxMonthCost float64 `json:"maxMonthCost,omitempty"`
+	CallCost     float64 `json:"callCost,omitempty"`
 }
 
 var envOK = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
@@ -344,6 +352,11 @@ func (s *Settings) normalize() error {
 		s.MaxParallel = 3
 	}
 	s.MaxParallel = min(s.MaxParallel, 10)
+	for _, v := range []float64{s.MaxRunCost, s.MaxDayCost, s.MaxMonthCost, s.CallCost} {
+		if v < 0 || v > 1e6 {
+			return errors.New("a spending limit is a number of dollars, or empty for none")
+		}
+	}
 	for id, p := range s.Paths {
 		if p = strings.TrimSpace(p); p == "" {
 			delete(s.Paths, id)

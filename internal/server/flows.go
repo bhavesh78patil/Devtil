@@ -133,7 +133,7 @@ func (s *Server) flowRoutes(mux *http.ServeMux) {
 
 	handle("GET /api/flows", func(r *http.Request) (any, error) {
 		when, owner := s.flows.Timings()
-		return map[string]any{"flows": s.flows.Flows(), "timing": when, "scheduler": owner, "settings": s.flows.Settings(), "runs": s.flows.Runs("", 50)}, nil
+		return map[string]any{"flows": s.flows.Flows(), "timing": when, "scheduler": owner, "settings": s.flows.Settings(), "spending": s.flows.Spending(), "runs": s.flows.Runs("", 50)}, nil
 	})
 	save := func(r *http.Request) (any, error) {
 		var f flows.Flow

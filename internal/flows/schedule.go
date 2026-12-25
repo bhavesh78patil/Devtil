@@ -182,6 +182,11 @@ func (e *Engine) take(f Flow, now time.Time) bool {
 	if day := now.Format(time.DateOnly); e.state.Day != day {
 		e.state.Day, e.state.Count = day, map[string]int{}
 	}
+	if err := e.overLimit(now); err != nil {
+		e.state.Errors[f.ID] = "Not started: " + err.Error()
+		e.saveState()
+		return false
+	}
 	if e.state.Count[f.ID] >= f.MaxPerDay {
 		e.state.Errors[f.ID] = "Reached today's limit of " + strconv.Itoa(f.MaxPerDay) + " runs"
 		e.saveState()

@@ -382,6 +382,8 @@ Leave out a heading that no step covered. Do not quote the ticket at length. Do 
       check("Turn it on now", f.enabled, (v) => { f.enabled = v; }),
       el("div", { class: "set-note", text: "It runs while Devtil is open. A time missed while it was closed or the computer slept is made up for once." }));
 
+    trig.push(field("Spending limit per run, in dollars", data.settings.maxRunCost ? `Empty: the general limit of $${data.settings.maxRunCost}` : "Empty: no limit of its own", text(f.maxCost || "", (v) => { f.maxCost = Number(v) || 0; }, { type: "number", min: "0", step: "any" })));
+
     const list = repos[f.workspace] || [];
     const save = async () => {
       try {
@@ -548,14 +550,14 @@ Leave out a heading that no step covered. Do not quote the ticket at length. Do 
     } });
     const by = Object.fromEntries(r.steps.map((s) => [s.id, s]));
     const f = data.flows.find((x) => x.id === r.flowId);
-    const cost = r.steps.reduce((n, s) => n + (s.cost || 0), 0);
+    const cost = r.steps.reduce((n, s) => n + (s.cost || 0), 0), guessed = r.steps.some((s) => s.estimated);
     return [
       el("div", { class: "toolbar" }, [back, el("span", { class: "fl-name", text: r.flowName }), el("span", { class: `fl-st ${r.status}`, text: r.status }), el("span", { class: "spacer" }),
         busy(r) ? act("Stop", "danger", "cancel") : f ? el("button", { class: "btn", text: "Run again", onclick: () => runDialog(f, status) }) : null]),
       status,
       r.error ? el("div", { class: "set-note warn", text: r.error }) : null,
       el("div", { class: "ag-card-meta", text: [r.pr ? `#${r.pr.number} ${r.pr.title}` : "", r.branch ? `${r.branch} @ ${(r.commit || "").slice(0, 10)}` : "", clock(r.created), took(r.created, r.ended),
-        cost >= 0.005 ? `about $${cost.toFixed(2)}` : "", r.posted ? "posted on the pull request" : ""].filter(Boolean).join(" · ") }),
+        cost >= 0.005 ? `about $${cost.toFixed(2)}${guessed ? ", partly your estimate" : ""}` : "", r.posted ? "posted on the pull request" : ""].filter(Boolean).join(" · ") }),
       (r.tickets || []).length ? el("div", { class: "toolbar" }, r.tickets.map((t) => el("a", { class: "fl-ticket", href: t.url, target: "_blank", rel: "noopener noreferrer" }, [el("b", { text: t.key }), " " + t.title]))) : null,
       r.noTicket ? el("div", { class: "set-note", text: "Ticket not read: " + r.noTicket + "." }) : null,
       r.workBranch ? el("div", { class: "ag-tip" }, [el("p", { text: `Changes are on the local branch ${r.workBranch}. Nothing was pushed. Look at them with:` }),
@@ -566,7 +568,7 @@ Leave out a heading that no step covered. Do not quote the ticket at length. Do 
         return el("div", { class: "fl-card", id: "fl-step-" + s.id }, [
           el("div", { class: "toolbar" }, [
             el("span", { class: `fl-st ${s.status}`, text: s.status === "waiting" ? "waiting for you" : s.status }), el("span", { class: "fl-name", text: s.name }),
-            el("span", { class: "ag-mem-when", text: [s.cli, s.started ? took(s.started, s.ended) : "", s.cost >= 0.005 ? `$${s.cost.toFixed(2)}` : ""].filter(Boolean).join(" · ") }),
+            el("span", { class: "ag-mem-when", text: [s.cli, s.started ? took(s.started, s.ended) : "", s.cost >= 0.005 ? `${s.estimated ? "~" : ""}$${s.cost.toFixed(2)}` : ""].filter(Boolean).join(" · ") }),
             el("span", { class: "spacer" }),
             s.status === "waiting" ? act("Decline", "", `steps/${s.id}/decline`) : null,
             s.status === "waiting" ? act("Approve", "primary", `steps/${s.id}/approve`) : null,
@@ -642,12 +644,30 @@ Leave out a heading that no step covered. Do not quote the ticket at length. Do 
       status]);
   }
 
+  function spendCard(s) {
+    const { today, month } = data.spending;
+    const money = (key, label, help) => {
+      const i = text(s[key] || "", () => {}, { type: "number", min: "0", step: "any", placeholder: key === "callCost" ? "0" : "No limit" });
+      i.addEventListener("change", () => saveSettings({ ...s, [key]: Number(i.value) || 0 }));
+      return field(label, help, i);
+    };
+    const line = (label, x) => `${label}: $${x.cost.toFixed(2)} in ${x.calls} call${x.calls === 1 ? "" : "s"}${x.assumed ? ` ($${x.assumed.toFixed(2)} of it your estimate)` : ""}`;
+    return el("div", { class: "fl-card fl-spend" }, [
+      el("div", { class: "toolbar" }, [el("span", { class: "fl-name", text: "Spending limits" }), el("span", { class: "spacer" }), el("span", { class: "ag-mem-when", text: line("Today", today) + " · " + line("This month", month) })]),
+      el("div", { class: "set-note", text: "In dollars. When one is reached no further step starts, and Claude Code stops in the middle of one. Steps running at the same time can go a little over. Claude Code reports what a call would cost at API prices, also if you have a subscription. The other CLIs report nothing, so say what a call of theirs should count for." }),
+      month.unknown && !s.callCost ? el("div", { class: "set-note warn", text: `${month.unknown} call${month.unknown === 1 ? "" : "s"} this month did not report a cost and count as $0.` }) : null,
+      el("div", { class: "fl-fields" }, [
+        money("maxRunCost", "Per run", "A workflow can have its own"), money("maxDayCost", "Per day", "All workflows together"), money("maxMonthCost", "Per month", "All workflows together"),
+        money("callCost", "Unreported call counts as", "For CLIs that do not say what they cost")])]);
+  }
+
   function cliView() {
     const s = structuredClone(data.settings);
     if (!clis) return [el("div", { class: "set-loading", text: "Looking for CLIs…" })];
     return [
       el("p", { class: "set-lead", text: "Devtil runs these with the sign-in they already have, so runs count against your own plan. Each gets only the environment variables it needs, works read-only unless a step may edit, and never a flag that skips permissions." }),
       el("div", { class: "status-line", "data-for": "settings" }),
+      spendCard(s),
       ...LINKS.map(linkCard),
       el("div", { class: "fl-list" }, clis.map((c) => {
         const status = el("div", { class: "status-line" });

@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -32,6 +33,7 @@ type call struct {
 	bin      string
 	private  []string // never to be read, whatever else is
 	mcp      string   // address of the step's own Devtil endpoint, or ""
+	budget   float64  // dollars it may cost, for a CLI that can stop itself; 0 is no limit
 }
 
 // tool describes how one CLI is run without a person at the keyboard. args
@@ -54,6 +56,7 @@ type tool struct {
 type result struct {
 	text   string
 	cost   float64
+	priced bool // it said what it cost
 	failed string
 }
 
@@ -105,6 +108,9 @@ var tools = []tool{
 			}
 			if c.model != "" {
 				a = append(a, "--model", c.model)
+			}
+			if c.budget > 0 {
+				a = append(a, "--max-budget-usd", strconv.FormatFloat(max(c.budget, 0.01), 'f', 2, 64))
 			}
 			a = append(a, "--permission-mode", mode, "--tools", names, "--disallowedTools", strings.Join(deny, ","))
 			if len(allow) > 0 {
@@ -623,11 +629,14 @@ func parseClaude(line []byte, r *result) string {
 			return "✗ " + why
 		}
 	case "result":
-		r.text, r.cost = ev.Result, ev.Cost
+		r.text, r.cost, r.priced = ev.Result, ev.Cost, true
 		if ev.IsError || (ev.Subtype != "" && ev.Subtype != "success") {
 			r.failed = "Claude Code: " + clipText(ev.Result, 600)
 			if ev.Result == "" {
 				r.failed += strings.ReplaceAll(ev.Subtype, "_", " ")
+			}
+			if ev.Subtype == "error_max_budget_usd" {
+				r.failed = "stopped at the spending limit"
 			}
 		}
 	}

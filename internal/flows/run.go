@@ -46,6 +46,9 @@ type StepRun struct {
 	Error   string  `json:"error,omitempty"`
 	Note    string  `json:"note,omitempty"`
 	Cost    float64 `json:"cost,omitempty"`
+	// Estimated says that part of Cost is what the developer lets a call
+	// count for, because the CLI does not tell.
+	Estimated bool `json:"estimated,omitempty"`
 	// Checks are what Devtil ran itself, over all tries.
 	Checks []CheckRun `json:"checks,omitempty"`
 }
@@ -120,6 +123,7 @@ type Engine struct {
 	flows    []Flow
 	settings Settings
 	state    schedState
+	spend    map[string]Spend // by day
 	active   map[string]*active
 	sem      chan struct{}
 	stopping bool
@@ -143,7 +147,7 @@ func New(dir string, code *codegraph.Store, bundle func() (*okf.Bundle, error), 
 	if err := os.MkdirAll(e.noHooks, 0o700); err != nil {
 		return nil, err
 	}
-	for p, v := range map[string]any{"flows.json": &e.flows, "settings.json": &e.settings, "schedule.json": &e.state} {
+	for p, v := range map[string]any{"flows.json": &e.flows, "settings.json": &e.settings, "schedule.json": &e.state, "spend.json": &e.spend} {
 		if err := readJSON(filepath.Join(dir, p), v); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return nil, fmt.Errorf("%s: %w", p, err)
 		}
@@ -152,6 +156,9 @@ func New(dir string, code *codegraph.Store, bundle func() (*okf.Bundle, error), 
 		return nil, err
 	}
 	e.state.init()
+	if e.spend == nil {
+		e.spend = map[string]Spend{}
+	}
 	e.sem = make(chan struct{}, e.settings.MaxParallel)
 	return e, nil
 }
@@ -347,6 +354,10 @@ func (e *Engine) Start(flowID, trigger, branch, input string, pr *PR) (Run, erro
 	if len(e.active) >= 50 {
 		cancel()
 		return Run{}, errors.New("too many runs are already going")
+	}
+	if err := e.overLimit(now); err != nil {
+		cancel()
+		return Run{}, errors.New(err.Error() + ". Raise it under CLIs & connections to go on")
 	}
 	e.active[r.ID] = a
 	e.persist(r)
@@ -630,7 +641,7 @@ func (x *execution) step(ctx context.Context, i int, s Step) {
 	set(func(s *StepRun) { s.Status, s.Started = Running, stamp(time.Now()) })
 	res, note, err := x.call(ctx, i, s, prior)
 	set(func(st *StepRun) {
-		st.Output, st.Cost, st.Note, st.Ended = clipText(res.text, maxAnswer), res.cost, note, stamp(time.Now())
+		st.Output, st.Note, st.Ended = clipText(res.text, maxAnswer), note, stamp(time.Now())
 		switch {
 		case errors.Is(err, context.Canceled):
 			st.Status = Cancelled
@@ -700,11 +711,8 @@ func (x *execution) call(ctx context.Context, i int, s Step, prior []StepRun) (r
 	}
 	in.base = x.base()
 	x.tell(ctx, s, &in)
-	stepCtx, cancel := context.WithTimeout(ctx, time.Duration(s.Timeout)*time.Minute)
-	defer cancel()
 	c := call{dir: x.t.dir, tmp: tmp, prompt: e.mask(buildPrompt(in)), model: s.Model, edit: s.Access == Edit, commands: s.Commands, mcp: url}
-	res, err = e.invoke(stepCtx, t, bin, c, log)
-	e.record(r, s.Name, "ran "+t.label, "access: "+s.Access, err)
+	res, err = x.ask(ctx, i, s, t, bin, c, "access: "+s.Access, log)
 	notes := []string{}
 	keep := func() {
 		// also after a failure or a stop: half a change on a branch can be
@@ -758,11 +766,7 @@ func (x *execution) call(ctx context.Context, i int, s Step, prior []StepRun) (r
 			before := x.head(ctx)
 			fmt.Fprintf(log, "\n--- %s failed, try %d ---\n", bad.Command, try+1)
 			c.prompt = prompt + "\n\n" + e.mask(failure(r.ID, bad, s.Tries-try))
-			again, cancel := context.WithTimeout(ctx, time.Duration(s.Timeout)*time.Minute)
-			next, ierr := e.invoke(again, t, bin, c, log)
-			e.record(r, s.Name, "ran "+t.label, fmt.Sprintf("access: %s · try: %d", s.Access, try+1), ierr)
-			cancel()
-			next.cost += res.cost
+			next, ierr := x.ask(ctx, i, s, t, bin, c, fmt.Sprintf("access: %s · try: %d", s.Access, try+1), log)
 			if next.text == "" {
 				next.text = res.text
 			}

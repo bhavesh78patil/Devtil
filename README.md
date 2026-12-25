@@ -410,6 +410,10 @@ Picking one opens it in the editor and adds the agents it needs.
 - **Findings** become comments under Code Graph → Branch review. A workflow
   can also post them on the pull request, in your name. Only *Review new pull
   requests* starts with that ticked; look at it before you create it.
+- **Spending limits** per run, day and month are under *CLIs & connections*.
+  Claude Code reports its costs and is stopped mid-step at the limit. Other CLIs
+  report none, so say what one call should count for; steps running side by side
+  can go slightly over.
 - **Activity** lists every tool an agent called through Devtil, from any coding
   tool, on which system, and whether it was refused, plus what workflows ran.
   Search it or export it. It is kept for 90 days in `<data dir>/activity`.
