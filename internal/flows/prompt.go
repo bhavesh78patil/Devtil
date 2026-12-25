@@ -58,6 +58,7 @@ type promptInput struct {
 	base                       string
 	diff                       string
 	purpose, impact, standards string
+	project                    string
 	prior                      []StepRun
 }
 
@@ -69,7 +70,7 @@ func fence(tag, id, text string) string {
 func buildPrompt(in promptInput) string {
 	var b strings.Builder
 	if in.agent != nil {
-		b.WriteString(agents.Brief(in.bundle, in.agent, 15) + "\n\n")
+		b.WriteString(agents.Brief(in.bundle, in.agent, 15, in.project) + "\n\n")
 	} else {
 		b.WriteString("You are one step of a workflow in Devtil.\n\n")
 	}

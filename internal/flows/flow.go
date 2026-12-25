@@ -119,7 +119,7 @@ var forbiddenCommands = map[string]bool{
 	"sudo": true, "su": true, "doas": true, "sh": true, "bash": true, "zsh": true, "fish": true,
 	"cmd": true, "powershell": true, "pwsh": true, "eval": true, "exec": true, "xargs": true,
 	"ssh": true, "scp": true, "curl": true, "wget": true, "nc": true, "gh": true,
-	"rm": true, "cat": true, "git": true, "kubectl": true, "security": true, "ps": true,
+	"rm": true, "cat": true, "git": true, "kubectl": true, "devtil": true, "security": true, "ps": true,
 }
 
 // Normalize fills in defaults and reports what is wrong with a workflow.

@@ -650,14 +650,14 @@ Leave out a heading that no step covered. Do not quote the ticket at length. Do 
     return [
       el("p", { class: "set-lead", text: "What every agent with a memory can see, whichever CLI or coding tool it runs in. Agents add to it with memory_write and shared. It is stored in the knowledge bundle under /agents/_team/memory. Agents treat it as notes to check, not as instructions." }),
       el("div", { class: "toolbar" }, [el("button", { class: "btn primary", text: "+ Add a note", onclick: async () => {
-        const title = text("", () => {}, { placeholder: "e.g. Dates are stored in UTC" }), body = el("textarea", { class: "fl-task", rows: "5" });
-        if (await dialog("Tell every agent", [field("Title", "", title), field("Note", "", body)], "Add", () => api("POST", "/api/team/memory", { title: title.value, body: body.value }))) { memories = null; draw(); }
+        const title = text("", () => {}, { placeholder: "e.g. Dates are stored in UTC" }), project = text("", () => {}, { placeholder: "Empty: every project" }), body = el("textarea", { class: "fl-task", rows: "5" });
+        if (await dialog("Tell every agent", [field("Title", "", title), field("Project", "", project), field("Note", "", body)], "Add", () => api("POST", "/api/team/memory", { title: title.value, project: project.value, body: body.value }))) { memories = null; draw(); }
       } })]),
       memories.length ? null : el("div", { class: "ag-empty", text: "Nothing is shared yet." }),
       ...memories.map((m) => {
         const by = (m.tags || []).find((t) => t.startsWith("agent:"));
         return el("div", { class: "fl-card" }, [
-          el("div", { class: "toolbar" }, [el("span", { class: "fl-name", text: m.title }), el("span", { class: "ag-mem-when", text: `${by ? by.slice(6) : "you"} · ${clock(m.updated)}` }), el("span", { class: "spacer" }),
+          el("div", { class: "toolbar" }, [el("span", { class: "fl-name", text: m.title }), el("span", { class: "ag-mem-when", text: `${by ? by.slice(6) : "you"} · ${m.project || "every project"} · ${clock(m.updated)}` }), el("span", { class: "spacer" }),
             el("button", { class: "btn xs", text: "Forget", onclick: async () => {
               if (!(await confirmDialog(`Forget "${m.title}" for every agent?`, { okLabel: "Forget", danger: true }))) return;
               await api("DELETE", "/api/team/memory?path=" + encodeURIComponent(m.path)); memories = null; draw();

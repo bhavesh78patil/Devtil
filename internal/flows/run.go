@@ -663,7 +663,7 @@ func (x *execution) call(ctx context.Context, i int, s Step, prior []StepRun) (r
 		return res, "", err
 	}
 	defer os.RemoveAll(tmp)
-	in := promptInput{run: r, step: s, agent: ag, bundle: b, t: x.t, branch: x.branch, mcp: url != "", prior: prior}
+	in := promptInput{project: e.code.Project(r.Workspace), run: r, step: s, agent: ag, bundle: b, t: x.t, branch: x.branch, mcp: url != "", prior: prior}
 	if s.Diff {
 		in.diff = e.diff(ctx, x.t)
 	}
@@ -750,7 +750,7 @@ func (e *Engine) file(r *Run, branch string, s Step, ag *agents.Agent, b *okf.Bu
 	}
 	if ag != nil && ag.Memory && !fork {
 		for _, m := range rep.Memories[:min(len(rep.Memories), 10)] {
-			opt := agents.RememberOptions{Title: codegraph.MaskSecrets(m.Title), Body: codegraph.MaskSecrets(m.Body), Shared: m.Shared}
+			opt := agents.RememberOptions{Title: e.mask(m.Title), Body: e.mask(m.Body), Shared: m.Shared, Project: e.code.Project(r.Workspace)}
 			if _, err := agents.Remember(b, ag, opt, "agent:"+ag.Slug); err != nil {
 				notes = append(notes, "A memory was not saved: "+err.Error()+".")
 			}

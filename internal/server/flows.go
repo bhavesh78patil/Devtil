@@ -219,11 +219,11 @@ func (s *Server) flowRoutes(mux *http.ServeMux) {
 			return nil, err
 		}
 		n, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-		list, err := agents.RecallShared(b, r.URL.Query().Get("q"), n, true)
+		list, err := agents.RecallShared(b, agents.Query{Text: r.URL.Query().Get("q"), Limit: n, Body: true})
 		return map[string]any{"memories": list}, err
 	})
 	handle("POST /api/team/memory", func(r *http.Request) (any, error) {
-		var in struct{ Title, Body string }
+		var in struct{ Title, Body, Project string }
 		if err := body(r, &in); err != nil {
 			return nil, err
 		}
@@ -231,7 +231,8 @@ func (s *Server) flowRoutes(mux *http.ServeMux) {
 		if err != nil {
 			return nil, err
 		}
-		return ok, agents.ShareNote(b, in.Title, in.Body, "human:devtil")
+		_, err = agents.ShareNote(b, s.mcp.Mask(in.Title), s.mcp.Mask(in.Body), s.code().Project(in.Project), "human:devtil")
+		return ok, err
 	})
 	handle("DELETE /api/team/memory", func(r *http.Request) (any, error) {
 		b, err := s.bundle()

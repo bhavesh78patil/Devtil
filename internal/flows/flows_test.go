@@ -306,11 +306,11 @@ X`)
 		t.Errorf("there was something to fix: %+v", r.Steps[1])
 	}
 	b, _ := w.e.bundle()
-	if m, _ := agents.RecallShared(b, "", 0, true); len(m) != 1 || !m[0].Shared {
+	if m, _ := agents.RecallShared(b, agents.Query{Body: true}); len(m) != 1 || !m[0].Shared {
 		t.Errorf("shared memory: %+v", m)
 	}
 	a, _ := agents.Get(b, "reviewer")
-	if !strings.Contains(agents.Brief(b, a, 5), "Panics are banned") {
+	if !strings.Contains(agents.Brief(b, a, 5, ""), "Panics are banned") {
 		t.Error("the next brief does not mention it")
 	}
 	if list, _ := agents.List(b); len(list) != 1 {

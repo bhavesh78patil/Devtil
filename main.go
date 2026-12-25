@@ -24,7 +24,6 @@ import (
 	"syscall"
 
 	"github.com/bhavesh78patil/devtil/internal/agents"
-	"github.com/bhavesh78patil/devtil/internal/flows"
 	"github.com/bhavesh78patil/devtil/internal/logging"
 	"github.com/bhavesh78patil/devtil/internal/mcp"
 	"github.com/bhavesh78patil/devtil/internal/server"
@@ -41,6 +40,12 @@ func main() {
 		switch os.Args[1] {
 		case "mcp":
 			runMCP(os.Args[2:])
+			return
+		case "memory":
+			if err := memoryCommand(os.Args[2:], os.Stdin, os.Stdout); err != nil {
+				fmt.Fprintln(os.Stderr, "devtil memory:", err)
+				os.Exit(1)
+			}
 			return
 		case "help", "-h", "--help":
 			usage()
@@ -136,6 +141,7 @@ func usage() {
 Usage:
   devtil [flags]        start the workbench and open it in a browser
   devtil mcp [flags]    expose the tools to an AI agent over MCP on stdio
+  devtil memory …       search, list and add to what the agents remember
 
 Flags for the workbench:
   -port int      port to listen on, 0 picks a free one (default: the port
@@ -193,9 +199,7 @@ func runMCP(argv []string) {
 	}
 
 	logging.Logf("mcp: serving on stdio (state: %s, knowledge: %s, agent: %q)", st.Path(), bundle, *agent)
-	srv := mcp.NewServer(os.Stdin, os.Stdout, mcp.Options{Store: st, OKFDir: bundle, Agent: *agent,
-		Secrets: func() []string { return flows.SecretsIn(filepath.Join(dir, "flows")) },
-		Ports:   func() []int { return []int{server.LoadConfig(dir).Port} }})
+	srv := mcp.NewServer(os.Stdin, os.Stdout, mcpOptions(dir, st, bundle, *agent))
 	if err := srv.Serve(); err != nil {
 		fmt.Fprintf(os.Stderr, "devtil mcp: %v\n", err)
 		os.Exit(1)

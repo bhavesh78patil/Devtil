@@ -349,6 +349,31 @@ to it. They appear in the Knowledge Graph, validate like any other concept and
 travel with a bundle export — so a team can share agents along with what they
 know. Writing a memory with the same title updates it instead of duplicating.
 
+**Each memory can name its project**, and is then kept under
+`…/memory/<project>/`. An agent working there gets those first, then the ones
+that hold everywhere, then other projects'. Agents name the project by its
+folder; workflow steps do not have to. Memories without one, such as those from
+before this existed, hold everywhere.
+
+**Search** takes words in any order and puts the best match first. It reads the
+files each time, so there is no index, model or service behind it. It does not
+know synonyms. What looks like a credential is masked before a memory is saved.
+
+**From a terminal or script**, with or without Devtil open:
+
+```
+devtil memory search refund limit        # every agent's memories and the shared ones
+devtil memory list -agent code-reviewer  # one agent's
+devtil memory add "Dates" "Stored in UTC" -project shop   # shared with every agent
+```
+
+The project defaults to the repository you are in; `-global` saves for all of
+them, `-full` shows whole texts and `-json` is for scripts. A workflow step
+cannot be given this command.
+
+The desktop app does not put `devtil` on your PATH. The program is inside it, on
+macOS at `/Applications/Devtil.app/Contents/Resources/bin/devtil`; link to that.
+
 ### Workflows: agents run by your coding CLIs
 
 **Agents → Workflows** lets Devtil do the starting. A workflow is a set of

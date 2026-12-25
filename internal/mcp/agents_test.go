@@ -1,6 +1,10 @@
 package mcp
 
 import (
+	"encoding/json"
+	"github.com/bhavesh78patil/devtil/internal/store"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -250,4 +254,38 @@ func TestOKFToolsCannotTouchAgents(t *testing.T) {
 		t.Fatalf("definition changed: %+v %v", got, err)
 	}
 	c.mustCall("okf_write", map[string]any{"path": "/runbooks/agents-guide.md", "type": "Runbook", "body": "ok"})
+}
+
+func TestMemoryWriteMasksAndKnowsTheProject(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := okf.Open(filepath.Join(dir, "knowledge"))
+	agents.Save(b, agents.Agent{Name: "R", Memory: true}, "t")
+	s := NewHTTPServer(Options{Store: st, OKFDir: b.Root(), Agent: "r", Secrets: func() []string { return []string{"corp-Tok3n-xyz"} }})
+	shop := filepath.Join(t.TempDir(), "shop")
+	os.MkdirAll(filepath.Join(shop, ".git"), 0o755)
+	call := func(tool string, args map[string]any) string {
+		raw, _ := json.Marshal(args)
+		v, rerr := s.route(request{Method: "tools/call", Params: json.RawMessage(`{"name":"` + tool + `","arguments":` + string(raw) + `}`)}, s.loadPolicy())
+		if rerr != nil {
+			t.Fatal(rerr)
+		}
+		out, _ := json.Marshal(v)
+		return string(out)
+	}
+	call("memory_write", map[string]any{"title": "Login", "body": "old"})
+	out := call("memory_write", map[string]any{"title": "Login", "body": "token corp-Tok3n-xyz works", "project": filepath.Join(shop, "src")})
+	if !strings.Contains(out, "/agents/r/memory/shop/login.md") || !strings.Contains(out, "memory_forget") {
+		t.Error(out)
+	}
+	d, err := b.Read("/agents/r/memory/shop/login.md")
+	if err != nil || strings.Contains(d.Body, "corp-Tok3n") || d.Frontmatter["project"] != "shop" {
+		t.Errorf("%+v %v", d, err)
+	}
+	if out = call("memory_search", map[string]any{"query": "works token", "project": "shop"}); !strings.Contains(out, "shop/login.md") {
+		t.Error(out)
+	}
 }

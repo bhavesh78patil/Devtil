@@ -29,6 +29,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -350,14 +351,19 @@ func Slug(name string) string {
 
 // List walks the bundle and returns every document, sorted by path. Bodies
 // are included; callers that only need metadata can ignore them.
-func (b *Bundle) List() ([]*Doc, error) {
+func (b *Bundle) List() ([]*Doc, error) { return b.list(b.root) }
+
+func (b *Bundle) list(dir string) ([]*Doc, error) {
 	var docs []*Doc
-	err := filepath.WalkDir(b.root, func(p string, d os.DirEntry, err error) error {
+	err := filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
 		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil // nothing there yet, or deleted just now
+			}
 			return err
 		}
 		if d.IsDir() {
-			if strings.HasPrefix(d.Name(), ".") && p != b.root {
+			if strings.HasPrefix(d.Name(), ".") && p != dir {
 				return filepath.SkipDir
 			}
 			return nil
@@ -385,32 +391,33 @@ func (b *Bundle) List() ([]*Doc, error) {
 
 // SearchOptions filters a bundle listing.
 type SearchOptions struct {
-	Query string   // case-insensitive substring over title, description, path and body
+	Query string   // words to look for, in any order; best match first
 	Type  string   // exact concept type
 	Tags  []string // document must carry all of these
 	// Under scopes the search to one folder of the bundle, e.g.
 	// "/agents/reviewer/memory" — how an agent recalls its own memory
 	// without wading through everyone else's.
 	Under string
-	// Recent orders newest-modified first instead of by path: memory is
-	// recalled by recency far more often than by name.
+	// Recent orders newest-modified first instead of by path. With a query
+	// it decides between equal matches.
 	Recent bool
 	Limit  int
 }
 
 // Search returns the documents matching opt, most specific filters first.
 func (b *Bundle) Search(opt SearchOptions) ([]*Doc, error) {
-	all, err := b.List()
-	if err != nil {
-		return nil, err
-	}
-	q := strings.ToLower(strings.TrimSpace(opt.Query))
-	under := ""
+	under, dir := "", b.root
 	if strings.TrimSpace(opt.Under) != "" {
 		under = "/" + strings.Trim(path.Clean("/"+strings.TrimSpace(opt.Under)), "/") + "/"
 		if under == "//" {
 			under = ""
+		} else {
+			dir = filepath.Join(b.root, filepath.FromSlash(under))
 		}
+	}
+	all, err := b.list(dir) // only the files that can match are read
+	if err != nil {
+		return nil, err
 	}
 	if opt.Recent {
 		sort.SliceStable(all, func(i, j int) bool { return all[i].ModTime > all[j].ModTime })
@@ -426,16 +433,18 @@ func (b *Bundle) Search(opt SearchOptions) ([]*Doc, error) {
 		if !hasAllTags(d.Tags(), opt.Tags) {
 			continue
 		}
-		if q != "" {
-			hay := strings.ToLower(d.Path + "\n" + d.Title() + "\n" + d.Description() + "\n" + d.Body)
-			if !strings.Contains(hay, q) {
-				continue
-			}
-		}
 		out = append(out, d)
-		if opt.Limit > 0 && len(out) >= opt.Limit {
-			break
+	}
+	if q := strings.TrimSpace(opt.Query); q != "" {
+		scores := map[*Doc]float64{}
+		for i, s := range rank(out, q) {
+			scores[out[i]] = s
 		}
+		out = slices.DeleteFunc(out, func(d *Doc) bool { return scores[d] == 0 })
+		sort.SliceStable(out, func(i, j int) bool { return scores[out[i]] > scores[out[j]] })
+	}
+	if opt.Limit > 0 && len(out) > opt.Limit {
+		out = out[:opt.Limit]
 	}
 	return out, nil
 }

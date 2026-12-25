@@ -288,7 +288,7 @@ func (s *Server) instructionsText() string {
 	if err != nil {
 		return "This Devtil agent no longer exists. Tell the developer."
 	}
-	return agentsBrief(b, a) + "\n\n---\n\n" + instructions
+	return s.agentsBrief(b, a) + "\n\n---\n\n" + instructions
 }
 
 const agentsInstructions = `

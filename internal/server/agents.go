@@ -73,7 +73,7 @@ func (s *Server) agentsList(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]map[string]any, 0, len(list))
 	for _, a := range list {
-		mems, _ := agents.Recall(b, a.Slug, "", 0, false)
+		mems, _ := agents.Recall(b, a.Slug, agents.Query{})
 		out = append(out, map[string]any{"agent": a, "memories": len(mems)})
 	}
 	writeJSON(w, map[string]any{"agents": out})
@@ -90,7 +90,7 @@ func (s *Server) agentGet(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, err)
 		return
 	}
-	writeJSON(w, map[string]any{"agent": a, "brief": agents.Brief(b, a, 15)})
+	writeJSON(w, map[string]any{"agent": a, "brief": agents.Brief(b, a, 15, "")})
 }
 
 // agentSave creates (POST /api/agents) or updates (PUT /api/agents/{slug}).
@@ -145,7 +145,7 @@ func (s *Server) agentMemoryList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	mems, err := agents.Recall(b, r.PathValue("slug"), r.URL.Query().Get("q"), limit, false)
+	mems, err := agents.Recall(b, r.PathValue("slug"), agents.Query{Text: r.URL.Query().Get("q"), Limit: limit})
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err)
 		return
@@ -161,6 +161,7 @@ func (s *Server) agentMemoryWrite(w http.ResponseWriter, r *http.Request) {
 		Description string   `json:"description"`
 		Tags        []string `json:"tags"`
 		Path        string   `json:"path"`
+		Project     string   `json:"project"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, err)
@@ -177,7 +178,7 @@ func (s *Server) agentMemoryWrite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	doc, err := agents.Remember(b, a, agents.RememberOptions{
-		Title: req.Title, Body: req.Body, Type: req.Type, Description: req.Description, Tags: req.Tags, Path: req.Path,
+		Title: s.mcp.Mask(req.Title), Body: s.mcp.Mask(req.Body), Project: s.code().Project(req.Project), Type: req.Type, Description: req.Description, Tags: req.Tags, Path: req.Path,
 	}, "human:devtil")
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err)

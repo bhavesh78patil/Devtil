@@ -93,6 +93,10 @@ splits or encodes on purpose, is not. Give agents accounts that cannot read
 secrets in the first place, and do not share connections they do not need.
 Masking covers what goes through Devtil, not files a coding tool reads itself.
 
+**Memories** are plain files that travel with a knowledge export, so what looks
+like a credential is masked before Devtil saves one. That does not reach back:
+look through what was saved by earlier versions before you share it.
+
 **What it does not have** is authentication: any process already running as
 you on your machine can call it, exactly as it could already call
 `/api/ssh/exec` or read `state.json`. That is the same trust boundary the rest

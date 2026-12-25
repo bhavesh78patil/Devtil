@@ -36,7 +36,7 @@ func (s *Server) registerOKF() {
 			"Check here before investigating something from scratch: a previous session may already have written it down.",
 		ReadOnly: true,
 		Schema: obj(map[string]any{
-			"query": str("Case-insensitive text to match against title, description, path and body. Omit to list everything."),
+			"query": str("Words to look for in title, description, tags, path and body, in any order; best match first. Omit to list everything."),
 			"type":  str(`Only return concepts of this type, e.g. "Runbook" or "Kafka Topic".`),
 			"tags":  strArray("Only return concepts carrying all of these tags."),
 			"limit": num("Maximum concepts to return (default 50)."),
@@ -130,11 +130,14 @@ func (s *Server) registerOKF() {
 			}
 			fm := map[string]any{}
 			for k, v := range a.Map("frontmatter") {
+				if t, ok := v.(string); ok {
+					v = s.Mask(t)
+				}
 				fm[k] = v
 			}
 			for _, k := range []string{"type", "title", "description", "resource", "status"} {
 				if v := strings.TrimSpace(a.Str(k)); v != "" {
-					fm[k] = v
+					fm[k] = s.Mask(v)
 				}
 			}
 			if tags := a.StrSlice("tags"); len(tags) > 0 {
@@ -147,7 +150,7 @@ func (s *Server) registerOKF() {
 			doc, err := b.Write(okf.WriteOptions{
 				Path:        path,
 				Frontmatter: fm,
-				Body:        a.Str("body"),
+				Body:        s.Mask(a.Str("body")),
 				GeneratedBy: okfActor,
 				Merge:       a.Bool("merge", true),
 			})

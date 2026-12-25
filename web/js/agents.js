@@ -656,6 +656,7 @@ window.DevtilAgents = (() => {
       el("li", { class: "ag-mem" + (openMemory && openMemory.path === m.path ? " active" : ""), onclick: () => viewMemory(m) }, [
         el("div", { class: "ag-mem-top" }, [
           el("span", { class: "ag-mem-title", text: m.title }),
+          m.project ? el("span", { class: "tt-badge", title: "Project", text: m.project }) : null,
           el("span", { class: "tt-badge", text: m.type }),
         ]),
         m.description ? el("div", { class: "ag-mem-desc", text: m.description }) : null,
@@ -664,7 +665,7 @@ window.DevtilAgents = (() => {
 
     return el("div", { class: "ag-grid ag-mem-grid" }, [
       el("div", { class: "ag-col" }, [
-        el("div", { class: "ag-row" }, [search, el("button", { class: "btn primary", text: "+ Add", onclick: () => { openMemory = { path: "", title: "", body: "", type: "Memory", editing: true }; drawMain(); } })]),
+        el("div", { class: "ag-row" }, [search, el("button", { class: "btn primary", text: "+ Add", onclick: () => { openMemory = { path: "", title: "", body: "", type: "Memory", project: "", editing: true }; drawMain(); } })]),
         list,
       ]),
       el("div", { class: "ag-col grow" }, [memoryDetail()]),
@@ -674,7 +675,7 @@ window.DevtilAgents = (() => {
   async function viewMemory(m) {
     try {
       const doc = await api("GET", "/api/okf/doc?path=" + encodeURIComponent(m.path));
-      openMemory = { path: m.path, title: m.title, type: m.type, description: m.description, body: doc.body || "" };
+      openMemory = { path: m.path, title: m.title, type: m.type, project: m.project || "", description: m.description, body: doc.body || "" };
     } catch (e) {
       openMemory = { path: m.path, title: m.title, error: e.message };
     }
@@ -686,7 +687,7 @@ window.DevtilAgents = (() => {
     if (!m) {
       return el("div", { class: "ag-tip" }, [
         el("span", { class: "eyebrow quiet", text: "How memory works" }),
-        el("p", { text: "Each memory is a markdown concept the agent writes with memory_write. Writing the same title again updates it rather than adding a duplicate. When a coding tool loads the agent it gets the most recent memories up front and searches for the rest." }),
+        el("p", { text: "Each memory is a markdown concept the agent writes with memory_write. Writing the same title again updates it rather than adding a duplicate. One that names a project comes first when an agent works there; one without holds everywhere. What looks like a password or token is masked before it is saved. When a coding tool loads the agent it gets the most recent memories up front and searches for the rest." }),
       ]);
     }
     if (m.error) return el("div", { class: "set-error", text: m.error });
@@ -696,6 +697,7 @@ window.DevtilAgents = (() => {
       return el("div", { class: "ag-mem-view" }, [
         el("div", { class: "ag-mem-top" }, [
           el("h3", { text: m.title }),
+          el("span", { class: "tt-badge", text: m.project || "every project" }),
           el("span", { class: "tt-badge", text: m.type }),
         ]),
         el("code", { class: "ag-path", text: m.path }),
@@ -718,11 +720,12 @@ window.DevtilAgents = (() => {
     }
     const title = el("input", { type: "text", value: m.title, placeholder: "Title — also its identity" });
     const type = el("input", { type: "text", value: m.type || "Memory", placeholder: "Memory, Finding, Decision, Runbook…" });
+    const project = el("input", { type: "text", value: m.project || "", placeholder: "Empty: every project" });
     const body = el("textarea", { class: "ag-instructions", placeholder: "What to remember, in markdown." });
     body.value = m.body;
     const status = el("div", { class: "status-line dim" });
     return el("div", { class: "ag-mem-view" }, [
-      el("div", { class: "ag-row" }, [field("Title", "", title), field("Type", "", type)]),
+      el("div", { class: "ag-row" }, [field("Title", "", title), field("Type", "", type), field("Project", "", project)]),
       field("Body", "", body),
       status,
       el("div", { class: "ag-row" }, [
@@ -731,7 +734,7 @@ window.DevtilAgents = (() => {
           onclick: async () => {
             try {
               const res = await api("POST", `/api/agents/${draft.slug}/memory`, {
-                title: title.value, type: type.value, body: body.value, path: m.path || "",
+                title: title.value, type: type.value, body: body.value, path: m.path || "", project: project.value,
               });
               await refresh();
               openMemory = null;
