@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -526,6 +527,9 @@ func (e *Engine) finish(a *active, err error) {
 	delete(e.active, a.run.ID)
 	e.mu.Unlock()
 	logging.Logf("flows: run %s ended: %s", a.run.ID, a.run.Status)
+	if err == nil && a.run.Status == Failed {
+		err = errors.New("a step failed")
+	}
 	e.record(a.run, a.flow.Name, "ended a run", "status: "+a.run.Status, err)
 	e.prune()
 }
@@ -762,7 +766,9 @@ func (x *execution) call(ctx context.Context, i int, s Step, prior []StepRun) (r
 			x.impacted = nil
 			x.known.Unlock()
 			e.update(x.a, func(r *Run) { r.WorkBranch = x.t.work }) // known also if Devtil is closed now
-			notes = append(notes, "Changes are on "+x.t.work+".")
+			if n := "Changes are on " + x.t.work + "."; !slices.Contains(notes, n) {
+				notes = append(notes, n)
+			}
 		} else if cerr == nil && len(notes) == 0 {
 			notes = append(notes, "It changed no files.")
 		}
