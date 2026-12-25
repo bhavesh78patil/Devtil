@@ -91,6 +91,7 @@ func main() {
 	}
 	srv := server.New(st, web, filepath.Join(dir, "knowledge"))
 	srv.SetListening(dir, bound)
+	go srv.Protect() // may wait for a keychain to be unlocked
 	srv.Schedule()
 
 	// Closing Devtil also stops the coding CLIs its workflows started.

@@ -105,6 +105,8 @@ func (s *Server) Handler() http.Handler {
 
 	mux.HandleFunc("GET /api/activity", s.listActivity)
 	mux.HandleFunc("GET /api/activity/export", s.exportActivity)
+	mux.HandleFunc("GET /api/vault", s.getVault)
+	mux.HandleFunc("PUT /api/vault", s.putVault)
 	mux.HandleFunc("GET /api/state", s.getState)
 	mux.HandleFunc("PUT /api/state", s.putState)
 	mux.HandleFunc("POST /api/proxy", s.doProxy)
@@ -165,7 +167,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/logs/client", s.clientLog)
 
 	mux.Handle("/", http.FileServer(http.FS(s.web)))
-	return logRequests(localOnly(mux))
+	return logRequests(localOnly(noSealed(mux)))
 }
 
 // localOnly refuses requests that a web page made: one from another site, or

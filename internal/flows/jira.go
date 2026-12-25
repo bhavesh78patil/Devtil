@@ -7,12 +7,15 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
 
 	"github.com/bhavesh78patil/devtil/internal/codegraph"
+
+	"github.com/bhavesh78patil/devtil/internal/vault"
 )
 
 // Jira is how Devtil reads tickets. Devtil fetches them itself and hands an
@@ -40,10 +43,10 @@ func (e *Engine) jiraFile() string { return filepath.Join(e.dir, "jira.json") }
 
 func (e *Engine) jira() (Jira, bool) {
 	var j Jira
-	if readJSON(e.jiraFile(), &j) != nil {
+	if readSecret(e.jiraFile(), &j) != nil {
 		return j, false
 	}
-	return j, j.URL != "" && j.Token != ""
+	return j, j.URL != "" && j.Token != "" && !vault.Sealed(j.Token)
 }
 
 // SecretsIn lists the tokens kept in a workflow folder, for the MCP server to
@@ -54,7 +57,7 @@ func SecretsIn(dir string) []string {
 		var c struct {
 			Token string `json:"token"`
 		}
-		if readJSON(filepath.Join(dir, n), &c) == nil && c.Token != "" {
+		if readSecret(filepath.Join(dir, n), &c) == nil && c.Token != "" {
 			out = append(out, c.Token)
 		}
 	}
@@ -62,6 +65,39 @@ func SecretsIn(dir string) []string {
 }
 
 func (e *Engine) Secrets() []string { return SecretsIn(e.dir) }
+
+// readSecret and writeSecret are readJSON and writeJSON for a file with a
+// credential in it, which is encrypted on disk if the developer's system can
+// keep a key.
+func readSecret(file string, v any) error {
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(vaultOf(file).OpenJSON(raw), v)
+}
+
+func writeSecret(file string, v any) error {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	if raw, err = vaultOf(file).SealJSON(raw); err != nil {
+		return err
+	}
+	return writeJSON(file, json.RawMessage(raw))
+}
+
+// vaultOf is that of the data directory the workflow folder is in.
+func vaultOf(file string) *vault.Vault { return vault.For(filepath.Dir(filepath.Dir(file))) }
+
+// Refile encrypts the tokens that are stored already, or decrypts them after
+// encryption was switched off.
+func (e *Engine) Refile() error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return errors.Join(vaultOf(e.jiraFile()).Refile(e.jiraFile()), vaultOf(e.bitbucketFile()).Refile(e.bitbucketFile()))
+}
 
 // Jira reports the connection without its token.
 func (e *Engine) Jira() JiraStatus {
@@ -100,7 +136,7 @@ func (e *Engine) SaveJira(j Jira) error {
 		keys = append(keys, p)
 	}
 	j.Projects = keys
-	return writeJSON(e.jiraFile(), j)
+	return writeSecret(e.jiraFile(), j)
 }
 
 // Ticket is one Jira issue, cut down to what a reviewer needs.

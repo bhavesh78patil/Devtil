@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+
+	"github.com/bhavesh78patil/devtil/internal/vault"
 )
 
 type Store struct {
@@ -27,6 +29,16 @@ func New(dir string) (*Store, error) {
 
 func (s *Store) Path() string { return s.path }
 
+func (s *Store) vault() *vault.Vault { return vault.For(filepath.Dir(s.path)) }
+
+// Refile encrypts the credentials in what is stored already, or decrypts them
+// after encryption was switched off.
+func (s *Store) Refile() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return errors.Join(s.vault().Refile(s.path), s.vault().Refile(s.path+".bak"))
+}
+
 // Load returns the persisted state, or an empty JSON object if none exists.
 // If the primary file is corrupt it falls back to the .bak copy.
 func (s *Store) Load() (json.RawMessage, error) {
@@ -42,7 +54,7 @@ func (s *Store) Load() (json.RawMessage, error) {
 			return nil, err
 		}
 		if json.Valid(data) {
-			return data, nil
+			return s.vault().OpenJSON(data), nil
 		}
 	}
 	return json.RawMessage(`{}`), nil
@@ -61,6 +73,11 @@ func (s *Store) Save(data json.RawMessage) error {
 	// the data dir may have been removed while running; recreate it rather
 	// than failing every autosave from here on
 	if err := os.MkdirAll(filepath.Dir(s.path), 0o755); err != nil {
+		return err
+	}
+	// credentials do not reach the disk in the clear, not even for a moment
+	data, err := s.vault().SealJSON(data)
+	if err != nil {
 		return err
 	}
 	tmp := s.path + ".tmp"

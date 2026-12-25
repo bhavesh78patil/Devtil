@@ -12,6 +12,7 @@ import (
 	"github.com/bhavesh78patil/devtil/internal/codegraph"
 	"github.com/bhavesh78patil/devtil/internal/kube"
 	"github.com/bhavesh78patil/devtil/internal/store"
+	"github.com/bhavesh78patil/devtil/internal/vault"
 )
 
 // Whatever a tool returns goes to a model provider. So every answer passes
@@ -165,12 +166,13 @@ func collect(v any, add func(user, secret string)) {
 
 // --------------------------------------------------- what looks like one
 
+// The same names decide what is encrypted on disk.
 var (
-	reCamel   = regexp.MustCompile(`([a-z0-9])([A-Z])`)
-	reNoAlnum = regexp.MustCompile(`[^a-z0-9]+`)
-	reSecret  = regexp.MustCompile(`(?:password|passwd|passphrase|passcode|secret|token|apikey|secretkey|privatekey|accesskey|accesskeyid|credentials?|authorization|cookie|connectionstring|jwt)$|(?:^|_)(?:pass|pwd|pin|otp|cvv)$`)
-	rePaging  = regexp.MustCompile(`(?:page|next|cursor|continuation|scroll|sync|resume)_?token$`)
-	reSuffix  = regexp.MustCompile(`_(?:hash|value|enc|encrypted|b64|base64|plain|old|new|[0-9]+)$`)
+	secretName = vault.SecretName
+	pair       = vault.Pair
+)
+
+var (
 	// notes and comments are prose: "the token: ask Sam" is not a leak
 	reProse = regexp.MustCompile("(?i)((?:password|passwd|pwd|passphrase|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential)s?[\"'`*]*\\s*(?:[:=]|is\\b)\\s*[\"'`*]*)([^\\s\"'`,;<>(){}\\[\\]]{6,})(\\(?)")
 	reWord  = regexp.MustCompile(`(?i)password|passwd|secret|token|key|credential|^[a-z_]\w*(?:\.[a-z_]\w*)+$`)
@@ -187,35 +189,6 @@ var (
 		{regexp.MustCompile(`(\s(?:-u|--user)[ =]["']?[^\s:"']+:)[^\s"']+`), "${1}" + masked},
 	}
 )
-
-// secretName reports whether something by this name holds a credential.
-func secretName(name string) bool {
-	if len(name) > 200 {
-		return false
-	}
-	n := strings.Trim(reNoAlnum.ReplaceAllString(strings.ToLower(reCamel.ReplaceAllString(name, "${1}_${2}")), "_"), "_")
-	n = reSuffix.ReplaceAllString(n, "")
-	if rePaging.MatchString(n) {
-		return false
-	}
-	return reSecret.MatchString(n) || reSecret.MatchString(strings.ReplaceAll(n, "_", ""))
-}
-
-// pair recognises {"name": "DB_PASSWORD", "value": "…"} and its relatives.
-func pair(m map[string]any) (name, valueKey string, ok bool) {
-	for _, k := range []string{"name", "key", "k", "Name", "Key"} {
-		if s, is := m[k].(string); is {
-			name = s
-			break
-		}
-	}
-	for _, k := range []string{"value", "v", "val", "Value"} {
-		if _, is := m[k]; is && name != "" {
-			return name, k, true
-		}
-	}
-	return "", "", false
-}
 
 func done(s string) bool {
 	return s == "" || strings.HasPrefix(strings.ToUpper(s), "[REDACTED")

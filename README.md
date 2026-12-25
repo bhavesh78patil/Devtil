@@ -641,9 +641,10 @@ confirmation) — deletion only ever happens from the tree.
   connections, console queries and results. Kill the app, reopen it later,
   and every workspace and tab is exactly as you left it. Nothing is dropped
   unless you delete it from the tab yourself. Note that connection
-  credentials are stored in the local state file — it lives in your user
-  config directory and the app only listens on localhost, but treat that
-  file as sensitive.
+  credentials are stored in the local state file, encrypted with a key that
+  your system's keychain holds where there is one (*Settings → Saved
+  passwords*, and [SECURITY.md](SECURITY.md) for what that covers). Without
+  one, treat that file as sensitive.
 - State lives in `<user config dir>/devtil/state.json` (e.g.
   `~/Library/Application Support/devtil` on macOS, `%AppData%\devtil` on
   Windows, `~/.config/devtil` on Linux), written atomically with a `.bak`

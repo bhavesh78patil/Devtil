@@ -22,22 +22,35 @@ credentials stay on your machine.
 
 Connection details you enter — SSH passwords, saved hosts, Kafka SASL
 credentials, database passwords, bearer tokens — are saved with the rest of
-your workspace state so sessions can resume. **This file is stored in
-plaintext** on your own machine at:
+your workspace state so sessions can resume, on your own machine at:
 
 - macOS: `~/Library/Application Support/devtil/state.json`
 - Windows: `%AppData%\devtil\state.json`
 - Linux: `~/.config/devtil/state.json`
 
-Treat that file as sensitive: it is readable by your user account and is **not
-encrypted**. It never leaves your machine, is never committed to git (the app
-writes it outside any repo), and is only ever sent from the browser tab to the
-local backend over `127.0.0.1`.
+Only your user account can read it, and **the credentials in it are encrypted**
+(AES-256-GCM) with a key your system keeps: the login keychain on macOS, data
+protection on Windows, the keyring on Linux through `secret-tool`. The Jira and
+Bitbucket tokens are treated the same. Existing files are converted when Devtil
+starts. *Settings → Saved passwords* shows whether it is on, and why if not:
+without a keychain Devtil keeps working and the file stays in plain text.
+
+- It protects the file, wherever a copy ends up: a backup, a synced folder, a
+  tool that reads it. It does **not** protect against a program running as you,
+  which can ask the system for the key as Devtil does.
+- What is encrypted is found by the name of the field, plus passwords in
+  addresses and private keys. A secret pasted into a note, a request body or a
+  script stays readable, and so do copies made before this.
+- If the key is lost, for instance because the keychain was reset, enter the
+  passwords again. Everything else in the file is untouched.
+- An older version of Devtil cannot decrypt them. Switch encryption off before
+  going back to one.
+
+The file is never committed to git (the app writes it outside any repo), and is
+only ever sent from the browser tab to the local backend over `127.0.0.1`.
 
 If you would rather not persist a password, clear the field before closing —
-or delete the connection/session, which removes it from state. A future
-option to keep credentials out of the state file (prompt-per-use, or OS
-keychain integration) is tracked as an enhancement.
+or delete the connection/session, which removes it from state.
 
 ## Giving an AI agent access (MCP)
 
@@ -137,7 +150,7 @@ read, such as a pull request, may be written to mislead them. So:
   Instruction files that a pull request changes, such as `CLAUDE.md`, are set
   aside too, and it is judged by the standards from before it.
 - **Jira is read by Devtil, not by agents.** They get the ticket's text and
-  never the token, which is kept in `<data dir>/flows/jira.json`, in plain text
+  never the token, which is kept in `<data dir>/flows/jira.json`, encrypted
   and readable only by you. Devtil only reads from Jira, only over https.
   Your company's Bitbucket is handled the same way (`bitbucket.json`); there
   Devtil also writes comments, if the workflow posts.

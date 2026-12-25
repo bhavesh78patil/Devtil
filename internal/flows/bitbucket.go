@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/bhavesh78patil/devtil/internal/vault"
 )
 
 // Bitbucket is a Bitbucket Data Center or Server, once called Stash, that a
@@ -35,10 +37,10 @@ func (e *Engine) bitbucketFile() string { return filepath.Join(e.dir, "bitbucket
 
 func (e *Engine) bitbucket() (Bitbucket, bool) {
 	var b Bitbucket
-	if readJSON(e.bitbucketFile(), &b) != nil {
+	if readSecret(e.bitbucketFile(), &b) != nil {
 		return b, false
 	}
-	return b, b.URL != "" && b.Token != ""
+	return b, b.URL != "" && b.Token != "" && !vault.Sealed(b.Token)
 }
 
 // Bitbucket reports the connection without its token.
@@ -69,7 +71,7 @@ func (e *Engine) SaveBitbucket(b Bitbucket) error {
 		}
 		b.Token = old.Token
 	}
-	return writeJSON(e.bitbucketFile(), b)
+	return writeSecret(e.bitbucketFile(), b)
 }
 
 func (b Bitbucket) call(ctx context.Context, method, path string, in, out any) (http.Header, error) {

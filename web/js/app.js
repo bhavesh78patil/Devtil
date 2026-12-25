@@ -815,6 +815,7 @@ still a delete.`;
       const sections = [];
 
       // ---- MCP server -------------------------------------------------
+      sections.push(vaultSection());
       sections.push(el("section", { class: "set-section" }, [
         el("h3", { text: "MCP server" }),
         el("p", { class: "set-lead", text: "Lets an AI agent use Devtil's tools while you work. It runs inside this app over the Streamable HTTP transport — nothing extra to start." }),
@@ -1087,10 +1088,19 @@ still a delete.`;
 
   async function boot() {
     let loaded = {};
-    try {
-      loaded = await api("GET", "/api/state");
-    } catch {
-      /* first run or backend hiccup — start fresh */
+    // A first run answers with an empty state. An error is not a first run:
+    // starting fresh then would save an empty workspace over what is there.
+    for (let i = 0; ; i++) {
+      try {
+        loaded = await api("GET", "/api/state");
+        break;
+      } catch (e) {
+        if (i >= 4) {
+          document.getElementById("tool-root").replaceChildren(el("div", { class: "set-error", text: "Your workspaces could not be loaded, so nothing is shown and nothing will be saved: " + e.message + ". Reload to try again." }));
+          return;
+        }
+        await new Promise((ok) => setTimeout(ok, 1000));
+      }
     }
     if (loaded && Array.isArray(loaded.workspaces) && loaded.workspaces.length) {
       state = loaded;
@@ -1111,6 +1121,35 @@ still a delete.`;
     else DevtilAgents.refresh().then(renderSpace);
     connectDesktopShell();
     if (!window.devtilDesktop) watchNotices();
+    api("GET", "/api/vault").then((v) => {
+      if (!v.on || !v.error) return;
+      const bar = el("div", { class: "vault-bar", role: "alert" }, [
+        el("span", { text: "Saved passwords cannot be decrypted. " + v.error + ". Unlock it and reload, or enter the passwords again." }),
+        el("button", { class: "btn xs", text: "Reload", onclick: () => location.reload() }),
+        el("button", { class: "btn xs", text: "Dismiss", onclick: () => bar.remove() })]);
+      document.body.append(bar);
+    }).catch(() => {});
+  }
+
+  // Whether saved passwords are encrypted, and the switch for it.
+  function vaultSection() {
+    const box = el("section", { class: "set-section" });
+    const show = (v, problem) => {
+      const sw = checkbox(v.on, async (on) => {
+        sw.disabled = true;
+        try { show(await api("PUT", "/api/vault", { on })); } catch (e) { show(v, e.message); }
+      });
+      sw.disabled = !v.on && !v.available;
+      const why = problem || v.error;
+      box.replaceChildren(
+        el("h3", { text: "Saved passwords" }),
+        settingsRow("Encrypt them on disk", v.on
+          ? `${v.where} holds the key. Passwords, tokens and keys in your connections are encrypted in Devtil's files, so a backup or a copy of them gives nothing away. A program running as you could still ask for the key.`
+          : "Off: they are in a plain file that only your user account can read.", sw),
+        why ? el("p", { class: "set-note warn", text: why }) : "");
+    };
+    api("GET", "/api/vault").then((v) => show(v)).catch((e) => box.replaceChildren(el("p", { class: "set-note warn", text: e.message })));
+    return box;
   }
 
   function openWorkflowRun(id) {

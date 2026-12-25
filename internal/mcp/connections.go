@@ -2,12 +2,14 @@ package mcp
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
 	"strings"
 
 	"github.com/bhavesh78patil/devtil/internal/store"
+	"github.com/bhavesh78patil/devtil/internal/vault"
 )
 
 // Saved connections live in the same state file the UI autosaves, so a
@@ -329,6 +331,11 @@ func (s *Server) resolve(toolType string, a Args, inlineKeys []string) (resolved
 	}
 	if len(res.Fields) == 0 {
 		return res, fmt.Errorf(`no connection: pass "connection" with a saved %s connection name (call devtil_connections to see them), or supply the fields inline`, toolLabel(toolType))
+	}
+	for _, v := range res.Fields {
+		if t, ok := v.(string); ok && vault.Sealed(t) {
+			return res, errors.New("the saved password cannot be decrypted right now: the developer has to unlock the system's keychain, or enter the password again in Devtil")
+		}
 	}
 	if res.Name != "" {
 		res.Env = a.policy.EnvOf(toolType, res.Name)
