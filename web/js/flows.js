@@ -9,7 +9,7 @@
 window.DevtilFlows = (() => {
   const { el, api, confirmDialog, promptDialog, copyText, setStatus } = Devtil;
 
-  const READ = "code-reviewer", SEC = "security-reviewer", ARC = "architecture-reviewer", TST = "test-reviewer", PRF = "performance-reliability-reviewer", REQ = "requirements-reviewer", STD = "standards-reviewer", FIX = "review-fixer";
+  const READ = "code-reviewer", SEC = "security-reviewer", ARC = "architecture-reviewer", TST = "test-reviewer", PRF = "performance-reliability-reviewer", REQ = "requirements-reviewer", STD = "standards-reviewer", FIX = "review-fixer", BUG = "bug-fixer";
   const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
   const summary = (after) => ({
     id: "summary", name: "Verdict", after, access: "read", always: true,
@@ -26,7 +26,38 @@ window.DevtilFlows = (() => {
 
 Leave out a heading that no step covered. Do not quote the ticket at length. Do not add findings of your own, and do not file comments.`,
   });
+  // For a review of what an earlier step built. After the task reviewer in
+  // github.com/obra/superpowers.
+  const DOUBT = `The step that made this change also described it. Take that as a claim, not as evidence: it may be incomplete, wrong or too hopeful, and a reason it gives for leaving something out does not make the gap smaller. Only the changes and the checks that Devtil ran count.
+
+First compare the changes with what was asked for and what was planned, point by point:
+
+- **Missing:** asked for or planned, but not there, or said to be done and not in the changes.
+- **Extra:** there, but nobody asked for it.
+- **Misunderstood:** there, but it solves another problem.
+
+Then do your usual review. Look hard at the tests: would they fail if the code were wrong, and was any test removed, skipped or loosened?
+
+Begin your answer with that comparison, and say what you could not verify from here.`;
   const review = (id, name, agent, more) => ({ id, name, agent, access: "read", diff: true, ...more });
+
+  // After writing-plans in github.com/obra/superpowers.
+  const PLAN = `Plan the change the developer asked for. Do not write the code.
+
+Find the code involved with code_overview and code_search, read it, and size the change with code_impact and code_references. Then write the plan for somebody who writes good code but has not seen this codebase or this request. They need the decisions, not the function bodies.
+
+1. **Goal** in one sentence, and the approach in two or three, with the alternative you rejected and why.
+2. **Limits** that hold for every task: versions, dependencies, naming, and the project's own rules, with exact values.
+3. **Tasks**, in order, each small enough to be tested by itself:
+   - the files to create or change, with full paths, and the test file
+   - the exact names and signatures it adds or changes, and which ones it uses from earlier tasks
+   - the tests: name, input and expected result, with real values
+   - one line on how, only where the signature and the tests leave a real choice
+4. **What could break it:** the five inputs or situations the request does not mention that are most likely to go wrong for a user, with what should happen. Give each a test, in the task that owns the code.
+5. **Affected:** callers and other modules that have to change or be told.
+6. **Open questions**, each with the answer you assumed.
+
+Before you finish, check it: every part of the request has a task, names match between tasks, and no line says only "handle errors" or "add tests". If the plan is longer than the code would be, cut it. A small change needs a small plan: one task is fine.`;
 
   // The whole review: what was asked, what merging does, the project's rules.
   const FULL = [
@@ -61,19 +92,30 @@ Leave out a heading that no step covered. Do not quote the ticket at length. Do 
       agents: [READ, FIX],
       steps: [review("review", "Review", READ, { ticket: true, impact: true }),
         { id: "fix", name: "Fix the comments", agent: FIX, access: "edit", after: ["review"], approve: true, ifOpen: true, commands: [] },
-        { ...review("check", "Check the fix", READ), after: ["fix"], task: "Review the fix that the earlier step made. Say whether it solves what it was meant to, and whether it broke anything." }],
+        { ...review("check", "Check the fix", READ), after: ["fix"], task: `What was asked for here is the open comments of the earlier review.\n\n${DOUBT}` }],
+    },
+    {
+      key: "bug", name: "Fix a bug", trigger: { kind: "manual" },
+      description: "Describe the bug when you start it. Finds the cause, waits for your go-ahead, writes a test that has to fail, then a fix that has to pass it, and reviews both.",
+      agents: [BUG, READ],
+      steps: [
+        { id: "cause", name: "Find the cause", agent: BUG, access: "read", ticket: true, task: `Find the cause of the bug the developer described, or the one in the ticket. Do part 1 of your instructions only, and change nothing. If no bug is described anywhere, say so and stop.
+
+Answer with: the cause and the lines that prove it, the input or state that sets it off, what you ruled out, how sure you are, the test that would show it (file, name, input, expected result), and the smallest fix.` },
+        { id: "test", name: "Failing test", agent: BUG, access: "edit", after: ["cause"], approve: true, commands: [], checks: [], tries: 2, mustFail: true, task: "Do part 2 of your instructions only: write the test that the earlier step describes. Change test files only and leave the bug in place. The next step fixes it." },
+        { id: "fix", name: "Fix", agent: BUG, access: "edit", after: ["cause", "test"], commands: [], checks: [], tries: 2, timeout: 30, task: "Do part 3 of your instructions: fix the cause that the earlier step found, so that the new test passes and every other test still does. Do not change the new test. If it is wrong, say why and stop." },
+        { ...review("review", "Review", READ, { impact: true }), after: ["cause", "test", "fix"], task: `${DOUBT}
+
+What was asked for is a fix of the bug in the earlier step. Say whether the change removes the cause it names or only hides the symptom, and whether the new test was changed after it was written.` }],
     },
     {
       key: "build", name: "Plan, build, review", trigger: { kind: "manual" }, asks: true,
       description: "You say what you want. One step plans it from the code graph, you approve the plan, another builds it on a new branch, a third reviews it.",
       agents: [READ],
       steps: [
-        { id: "plan", name: "Plan", access: "read", ticket: true, standards: true, task: `Plan the change the developer asked for. Do not write the code.
-
-- Find the code involved with code_overview and code_search, read it, and size the change with code_impact and code_references.
-- Give the approach and the alternative you rejected, the files to change in order, the callers affected, the tests to add, and open questions.` },
-        { id: "build", name: "Build", access: "edit", after: ["plan"], approve: true, commands: [], timeout: 45, standards: true, task: "Carry out the plan from the earlier step. Keep to its scope, follow the style of the code around it, and add the tests it names. Finish with what you changed and what you could not check." },
-        { ...review("review", "Review", READ, { impact: true }), after: ["build"] }],
+        { id: "plan", name: "Plan", access: "read", ticket: true, standards: true, task: PLAN },
+        { id: "build", name: "Build", access: "edit", after: ["plan"], approve: true, commands: [], timeout: 45, standards: true, task: "Carry out the plan from the earlier step, task by task and in its order, each with its test. Use the names and signatures it gives. Keep to its scope, follow the style of the code around it, and add the tests it names, those for the risky inputs too. Where the plan turns out to be wrong, do what the request needs and say where you left the plan. Finish with what you changed, task by task, and what you could not check." },
+        { ...review("review", "Review", READ, { impact: true }), after: ["plan", "build"], task: DOUBT }],
     },
     {
       key: "daily", name: "Morning health check", trigger: { kind: "daily", at: "08:40", days: [1, 2, 3, 4, 5] },
@@ -449,11 +491,15 @@ Leave out a heading that no step covered. Do not quote the ticket at length. Do 
           try {
             const { checks } = await api("GET", `/api/checks?workspace=${encodeURIComponent(f.workspace)}&repo=${encodeURIComponent(f.repo || "")}`);
             if (!checks.length) { note.textContent = "Nothing familiar at the top of this repository."; return; }
-            s.checks = [...new Set([...(s.checks || []), ...checks])]; draw();
+            // the other editing steps that have none yet need the same ones
+            for (const x of f.steps) if (x === s || (x.checks && !x.checks.length && x.access === "edit")) x.checks = [...new Set([...(x.checks || []), ...checks])];
+            draw();
           } catch (e) { note.textContent = e.message; }
         } }),
-        s.access === "edit" ? el("span", { class: "set-row-help", text: "More tries when one fails:" }) : null,
+        s.access === "edit" ? el("span", { class: "set-row-help", text: "More tries when it goes wrong:" }) : null,
         s.access === "edit" ? select([["-1", "None"], ["1", "1"], ["2", "2"], ["3", "3"], ["5", "5"]], String(s.tries || 2), (v) => { s.tries = Number(v); }) : null]),
+      s.access === "edit" ? check("The last one has to fail", s.mustFail, (v) => { s.mustFail = v; draw(); }, "For a step that writes a test for something not built or fixed yet") : null,
+      s.mustFail ? el("span", { class: "set-row-help", text: "Devtil runs them before the step, where all have to pass, and again after it, where the last one has to fail. So the failure comes from what the step added. Whether it fails for the right reason is for the review to say." }) : null,
       note]);
   }
 
@@ -502,7 +548,7 @@ Leave out a heading that no step covered. Do not quote the ticket at length. Do 
         check("Impact on the target", s.impact, (v) => { s.impact = v; }, "What the code graphs of both branches say: broken callers, changes on both sides, new dependencies, removed tests"),
         check("Coding standards", s.standards, (v) => { s.standards = v; }, "AGENTS.md, CONTRIBUTING.md, style guides and the like, as they were before the change")]),
       el("div", { class: "toolbar" }, [
-        check("May edit files", s.access === "edit", (v) => { s.access = v ? "edit" : "read"; if (!v) { s.commands = []; delete s.checks; } draw(); }, "Works on a copy of the repository, on a new branch. Never pushed."),
+        check("May edit files", s.access === "edit", (v) => { s.access = v ? "edit" : "read"; if (!v) { s.commands = []; delete s.checks; delete s.mustFail; } draw(); }, "Works on a copy of the repository, on a new branch. Never pushed."),
         check("Ask me first", s.approve, (v) => { s.approve = v; draw(); }, "Waits until you approve"),
         check("Only if comments are open", s.ifOpen, (v) => { s.ifOpen = v; }, "Skipped when the branch has no open must or should comments"),
         check("Even if an earlier step failed", s.always, (v) => { s.always = v; }),
@@ -581,7 +627,7 @@ Leave out a heading that no step covered. Do not quote the ticket at length. Do 
           s.error ? el("div", { class: "set-note warn", text: s.error }) : null,
           shown && log ? el("pre", { class: "set-code fl-log", text: log }) : null,
           (s.checks || []).length ? el("div", { class: "fl-checklist" }, s.checks.map((c) => el("details", {}, [
-            el("summary", {}, [el("span", { class: "fl-st " + (c.ok ? "done" : "failed"), text: c.ok ? "passed" : "failed" }), " ", el("code", { text: c.command }), el("span", { class: "ag-mem-when", text: ` ${c.seconds}s${s.checks.some((x) => x.try > 1) ? " · try " + c.try : ""}` })]),
+            el("summary", {}, [el("span", { class: "fl-st " + (c.ok ? "done" : "failed"), text: c.mustFail ? (c.ok ? "fails, as it should" : "passed, but had to fail") : c.ok ? "passed" : "failed" }), " ", el("code", { text: c.command }), el("span", { class: "ag-mem-when", text: ` ${c.seconds}s${!c.try ? " · before this step" : s.checks.some((x) => x.try > 1) ? " · try " + c.try : ""}` })]),
             el("pre", { class: "set-code fl-log", text: c.output || "Nothing to show: only the output of a failed check is kept here. The log has the rest." })]))) : null,
           s.output && !(s.checks && !s.agent && !s.cli) ? el("div", { class: "fl-out", text: s.output }) : null,
         ]);

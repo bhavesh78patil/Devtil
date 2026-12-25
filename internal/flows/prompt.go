@@ -88,7 +88,9 @@ func buildPrompt(in promptInput) string {
 	}
 	if in.step.Access == Edit {
 		b.WriteString("- You may change files in this folder, which is a separate copy of the repository. Devtil commits what you change. Do not commit, push or switch branch.\n")
-		if len(in.step.Checks) > 0 {
+		if in.step.MustFail {
+			b.WriteString("- When you are done, Devtil runs these itself: " + strings.Join(in.step.Checks, "; ") + ". The last one passes now and has to FAIL after your change, because of the test you add; any before it have to pass. If it goes otherwise you may try again.\n")
+		} else if len(in.step.Checks) > 0 {
 			b.WriteString("- When you are done, Devtil runs these itself: " + strings.Join(in.step.Checks, "; ") + ". If one fails you get its output and may try again. Do not say that they pass; Devtil reports that.\n")
 		}
 		if len(in.step.Commands) > 0 {

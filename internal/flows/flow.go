@@ -73,7 +73,10 @@ type Step struct {
 	// may have another go at what fails; negative is not at all.
 	Checks []string `json:"checks,omitempty"`
 	Tries  int      `json:"tries,omitempty"`
-	Diff   bool     `json:"diff,omitempty"` // include the branch's changes
+	// MustFail is for a step that writes a test for something not built or
+	// fixed yet: its last check has to pass before the step and fail after it.
+	MustFail bool `json:"mustFail,omitempty"`
+	Diff     bool `json:"diff,omitempty"` // include the branch's changes
 	// What else Devtil works out and tells the step.
 	Ticket    bool `json:"ticket,omitempty"`    // pull request text, commits, checks and Jira tickets
 	Impact    bool `json:"impact,omitempty"`    // the code graph against the target branch
@@ -221,6 +224,9 @@ func (f *Flow) Normalize() error {
 			return fmt.Errorf("step %q only reads, so it cannot run commands", s.Name)
 		} else if s.Access != Edit && len(s.Checks) > 0 {
 			return fmt.Errorf("step %q only reads, so there is nothing of its own to check: give the checks a step without an agent and task", s.Name)
+		}
+		if s.MustFail && (s.Access != Edit || len(s.Checks) == 0) {
+			return fmt.Errorf("step %q has to show that its test fails, so give it the command that runs the tests under Checks", s.Name)
 		}
 		if s.Tries == 0 && len(s.Checks) > 0 {
 			s.Tries = defaultTries

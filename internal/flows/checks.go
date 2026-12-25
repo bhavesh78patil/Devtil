@@ -30,8 +30,12 @@ type CheckRun struct {
 	Command string `json:"command"`
 	OK      bool   `json:"ok"`
 	Seconds int    `json:"seconds"`
-	Try     int    `json:"try"`
+	Try     int    `json:"try"`              // 0 is before the step began
 	Output  string `json:"output,omitempty"` // only of one that failed
+	// MustFail: this one was meant to fail, and OK says that it did.
+	MustFail bool `json:"mustFail,omitempty"`
+
+	noProof string // why its failure says nothing about the code
 }
 
 // onlyChecks is a step without an agent: Devtil does all of it.
@@ -77,7 +81,12 @@ func (e *Engine) check(ctx context.Context, dir, command string, limit time.Dura
 	c.OK = err == nil
 	if !c.OK {
 		c.Output = strings.ToValidUTF8(ansi.ReplaceAllString(out.String(), ""), "")
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && (exit.ExitCode() == 126 || exit.ExitCode() == 127) {
+			c.noProof = "a program it needs was not found"
+		}
 		if stop.Err() != nil {
+			c.noProof = fmt.Sprintf("it was stopped after %s", limit)
 			c.Output += fmt.Sprintf("\n(stopped after %s)", limit)
 		} else {
 			c.Output += "\n(" + err.Error() + ")"
@@ -87,21 +96,49 @@ func (e *Engine) check(ctx context.Context, dir, command string, limit time.Dura
 	return c, nil
 }
 
-// checks runs a step's checks in order, up to the first that fails.
+// before makes sure that the last check of a step that must make it fail passes
+// without the step. Tests that were red already would "prove" anything.
+func (x *execution) before(ctx context.Context, i int, s Step, log io.Writer) (string, error) {
+	if x.head(ctx) != x.t.commit {
+		return "The tests were not run before this step, because the branch already had changes from this run.", nil
+	}
+	plain := s
+	plain.MustFail = false
+	bad, err := x.checks(ctx, i, plain, 0, log)
+	if err == nil && bad != nil {
+		err = fmt.Errorf("%s already fails before this step, so a failure after it would prove nothing: get it to pass first, or give a narrower command", bad.Command)
+	}
+	return "", err
+}
+
+// checks runs a step's checks in order, up to the first that does not go as it
+// should.
 func (x *execution) checks(ctx context.Context, i int, s Step, try int, log io.Writer) (*CheckRun, error) {
 	if !x.t.owned {
 		return nil, errors.New("checks only run in a copy of the repository")
 	}
 	defer x.e.clean(context.WithoutCancel(ctx), x.t)
-	for _, command := range s.Checks {
+	for n, command := range s.Checks {
 		c, err := x.e.check(ctx, x.t.dir, command, time.Duration(s.Timeout)*time.Minute, log)
 		if err != nil {
 			return nil, err
 		}
 		c.Try = try
+		if s.MustFail && n == len(s.Checks)-1 {
+			if c.noProof != "" {
+				return nil, fmt.Errorf("%s does not show that the test fails: %s", command, c.noProof)
+			}
+			c.MustFail, c.OK = true, !c.OK
+			if !c.OK {
+				c.Output = "It passed. It should have failed."
+			}
+		}
 		var failed error
 		if !c.OK {
 			failed = errors.New("it failed")
+			if c.MustFail {
+				failed = errors.New("it passed, but had to fail")
+			}
 		}
 		x.e.record(x.a.run, s.Name, "ran a check", command, failed)
 		x.e.update(x.a, func(r *Run) { r.Steps[i].Checks = append(r.Steps[i].Checks, c) })
@@ -132,15 +169,26 @@ func within(p, root string) bool {
 
 // failure tells an agent what to do about a check that failed.
 func failure(id string, c *CheckRun, left int) string {
+	if c.MustFail {
+		return fmt.Sprintf("# Your test passes, but it has to fail\n\nDevtil committed what you changed so far, which is still in this folder, and ran `%s`. Everything passed. "+
+			"So the test does not show the problem, or it is not run at all. Look at what it really exercises, and change it so that it fails because of what is missing or wrong in the code. "+
+			"Do not make it fail in any other way, and do not touch the code under test. Tries left after this one: %d.", c.Command, left)
+	}
+	last := ""
+	if left == 0 {
+		last = "This is the last try. If you do not see the cause now, do not guess: change nothing, and say what each attempt showed and whether the design is the real problem.\n\n"
+	}
 	return fmt.Sprintf("# A check failed after your last change\n\nDevtil committed what you changed so far, which is still in this folder, and ran `%s`. It failed. "+
-		"Find the cause and fix it. Do not remove, skip or weaken a test or a rule to get past it. If it fails for a reason that has nothing to do with this change, say so and change nothing. Tries left after this one: %d.\n\n%s",
-		c.Command, left, fence("check", id, c.Output))
+		"Find the cause and fix it. Do not remove, skip or weaken a test or a rule to get past it. If it fails for a reason that has nothing to do with this change, say so and change nothing. Tries left after this one: %d.\n\n%s%s",
+		c.Command, left, last, fence("check", id, c.Output))
 }
 
 func checkSummary(list []CheckRun) string {
 	var b strings.Builder
 	for _, c := range list {
-		if c.OK {
+		if c.OK && c.MustFail {
+			fmt.Fprintf(&b, "- Fails, as it should at this point: `%s` (%ds)\n\n%s\n", c.Command, c.Seconds, codeFence("", c.Output))
+		} else if c.OK {
 			fmt.Fprintf(&b, "- Passed: `%s` (%ds)\n", c.Command, c.Seconds)
 		} else {
 			fmt.Fprintf(&b, "- **Failed**: `%s` (%ds)\n\n%s\n", c.Command, c.Seconds, codeFence("", c.Output))

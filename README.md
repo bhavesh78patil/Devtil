@@ -300,7 +300,7 @@ of other clients, and `agent_list` / `agent_load` take an `agent` argument.
 
 ### The code review team
 
-Eight agents that work as they are. Add all of them with one click in the Agents
+Nine agents that work as they are. Add all of them with one click in the Agents
 space; an agent you already have by the same name is left alone.
 
 | Agent | Looks for |
@@ -313,6 +313,7 @@ space; an agent you already have by the same name is left alone.
 | **Test reviewer** | Changed behaviour that no test would catch |
 | **Performance & reliability reviewer** | Work that grows with data, missing timeouts and limits, failure half way |
 | **Review fixer** | Works through the open comments: fixes, tests, resolves |
+| **Bug fixer** | The real cause of a bug, a test that shows it, then the smallest fix |
 
 To use them:
 
@@ -388,10 +389,13 @@ before it. Runs count against your own plan with that CLI.
 | Review new pull requests | when one is opened or gets commits | The end-to-end review below, posted on the pull request |
 | Full branch review | by hand | The same for your own branch, plus tests and performance |
 | Review, then fix | by hand | Review, your approval, fixes on a new branch, a second look |
+| Fix a bug | by hand | Finds the cause, waits for you, writes a test that has to fail, then a fix that has to pass it |
 | Plan, build, review | by hand | You say what you want and approve the plan before any code |
 | Morning health check | weekdays, 08:40 | What is most worth your time in the code |
 
-Picking one opens it in the editor and adds the agents it needs.
+Picking one opens it in the editor and adds the agents it needs. The bug-fixing
+method, the plan format and the review after a build are adapted from
+[Superpowers](https://github.com/obra/superpowers) by Jesse Vincent (MIT licence).
 
 - **Starting.** By hand (on a branch or a pull request), at a time of day,
   every so often, or on pull requests: on GitHub through `gh`
@@ -407,6 +411,11 @@ Picking one opens it in the editor and adds the agents it needs.
   review: later steps get the result. *Suggest* reads them off the project. They
   run in a copy of the repository, so list the install command first if there is
   one, and changes you have not committed are not in it.
+- **A test that has to fail.** Tick *The last one has to fail* on a step that
+  writes a test for something not built or fixed yet. Devtil runs the checks
+  before the step, where all have to pass, and again after it, where the last one
+  has to fail. Tests that were red already, a missing program or a timeout do not
+  count. *Fix a bug* uses this; press *Suggest* there to fill in your test command.
 - **Findings** become comments under Code Graph → Branch review. A workflow
   can also post them on the pull request, in your name. Only *Review new pull
   requests* starts with that ticked; look at it before you create it.

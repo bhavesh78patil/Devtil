@@ -749,8 +749,17 @@ func (x *execution) call(ctx context.Context, i int, s Step, prior []StepRun) (r
 	in.base = x.base()
 	x.tell(ctx, s, &in)
 	c := call{dir: x.t.dir, tmp: tmp, prompt: e.mask(buildPrompt(in)), model: s.Model, edit: s.Access == Edit, commands: s.Commands, mcp: url}
-	res, err = x.ask(ctx, i, s, t, bin, c, "access: "+s.Access, log)
 	notes := []string{}
+	if s.MustFail && !fork {
+		n, err := x.before(ctx, i, s, log)
+		if err != nil {
+			return res, "", err
+		}
+		if n != "" {
+			notes = append(notes, n)
+		}
+	}
+	res, err = x.ask(ctx, i, s, t, bin, c, "access: "+s.Access, log)
 	keep := func() {
 		// also after a failure or a stop: half a change on a branch can be
 		// looked at, one in a deleted folder is lost
@@ -769,7 +778,7 @@ func (x *execution) call(ctx context.Context, i int, s Step, prior []StepRun) (r
 			if n := "Changes are on " + x.t.work + "."; !slices.Contains(notes, n) {
 				notes = append(notes, n)
 			}
-		} else if cerr == nil && len(notes) == 0 {
+		} else if cerr == nil && !slices.ContainsFunc(notes, func(n string) bool { return strings.HasPrefix(n, "Changes are on ") }) && !slices.Contains(notes, "It changed no files.") {
 			notes = append(notes, "It changed no files.")
 		}
 	}
@@ -789,10 +798,14 @@ func (x *execution) call(ctx context.Context, i int, s Step, prior []StepRun) (r
 				break
 			}
 			if bad == nil {
-				n := "All checks passed."
-				if try > 1 {
-					n = fmt.Sprintf("All checks passed, after %d tries.", try)
+				n := "All checks passed"
+				if s.MustFail {
+					n = "The new test fails, as it should"
 				}
+				if try > 1 {
+					n += fmt.Sprintf(", after %d tries", try)
+				}
+				n += "."
 				notes = append(notes, n)
 				break
 			}
@@ -800,6 +813,9 @@ func (x *execution) call(ctx context.Context, i int, s Step, prior []StepRun) (r
 				err = fmt.Errorf("%s still fails after %d tries", bad.Command, try)
 				if try == 1 {
 					err = fmt.Errorf("%s fails", bad.Command)
+				}
+				if bad.MustFail {
+					err = fmt.Errorf("%s still passes after %d tries, so no test shows the problem", bad.Command, try)
 				}
 				break
 			}
@@ -814,6 +830,9 @@ func (x *execution) call(ctx context.Context, i int, s Step, prior []StepRun) (r
 			keep()
 			if err == nil && x.head(ctx) == before {
 				err = fmt.Errorf("%s fails, and the agent changed nothing about it", bad.Command)
+				if bad.MustFail {
+					err = fmt.Errorf("%s passes, and the agent changed nothing about it, so no test shows the problem", bad.Command)
+				}
 			}
 			if err != nil {
 				break
