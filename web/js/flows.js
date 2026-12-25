@@ -118,7 +118,7 @@ Leave out a heading that no step covered. Do not quote the ticket at length. Do 
   async function show(node) {
     root = node;
     if (!data) root.replaceChildren(el("div", { class: "set-loading", text: "Loading workflows…" }));
-    await Promise.all([load(), clis ? null : loadCLIs()]);
+    await Promise.all([load(), clis ? null : loadCLIs(), runId && !runData ? loadRun() : null]);
     draw();
   }
 
@@ -704,6 +704,9 @@ Leave out a heading that no step covered. Do not quote the ticket at length. Do 
       } })]),
       el("div", { class: "fl-fields" }, [
         field("Steps at the same time", "Across all runs", select([1, 2, 3, 4, 5, 6, 8, 10].map((n) => [String(n), String(n)]), String(s.maxParallel), (v) => saveSettings({ ...s, maxParallel: Number(v) }))),
+        field("Notifications", window.devtilDesktop ? "Shown by your computer, also when Devtil is in the background" : "Shown by your browser while Devtil is open in a tab", el("div", { class: "toolbar" }, [
+          select([["all", "Finished, failed, needs approval"], ["attention", "Failed, needs approval"], ["off", "Off"]], s.notify || "all", (v) => saveSettings({ ...s, notify: v })),
+          !window.devtilDesktop && "Notification" in window && Notification.permission !== "granted" ? el("button", { class: "btn", type: "button", text: Notification.permission === "denied" ? "Blocked by the browser" : "Allow in this browser", disabled: Notification.permission === "denied" ? "" : null, onclick: async () => { await Notification.requestPermission(); draw(); } }) : null])),
         field("More environment variables to pass on", "Names only, separated by commas, such as AWS_PROFILE. The CLI and what it runs can read their values.", (() => {
           const i = text((s.env || []).join(", "), () => {}, { placeholder: "None" });
           i.addEventListener("change", () => saveSettings({ ...s, env: i.value.split(",").map((x) => x.trim()).filter(Boolean) }));
@@ -771,5 +774,5 @@ Leave out a heading that no step covered. Do not quote the ticket at length. Do 
     ];
   }
 
-  return { init, show, hide, live };
+  return { init, show, hide, live, openRun: (id) => { if (draft) return; if (data) openRun(id); else { runId = id; runData = null; } } };
 })();

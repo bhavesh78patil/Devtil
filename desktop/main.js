@@ -5,7 +5,7 @@
 // remembered geometry, and the OS's own materials behind the UI.
 "use strict";
 
-const { app, BrowserWindow, dialog, ipcMain, nativeTheme, shell } = require("electron");
+const { app, BrowserWindow, dialog, ipcMain, nativeTheme, Notification, shell } = require("electron");
 const { spawn } = require("child_process");
 const readline = require("readline");
 const path = require("path");
@@ -24,6 +24,8 @@ const CANVAS = { light: "#f6f8fa", dark: "#07090c" };
 
 let backend = null;
 let win = null;
+let running = null; // the backend's URL, once it is up
+let quitting = false;
 let theme = "dark"; // the UI's default; corrected as soon as it reports in
 
 function findBinary() {
@@ -115,13 +117,57 @@ function overlayColors() {
   };
 }
 
+/**
+ * Show what the workflows have to say as notifications of the system. This
+ * runs here and not in the UI, so that it also works on macOS while no window
+ * is open. The request waits at the backend until there is something new.
+ */
+const shown = new Set(); // a notification nobody refers to can be collected, and its click lost
+async function watchNotices(url) {
+  let after = -1;
+  while (!quitting) {
+    try {
+      const res = await fetch(`${url}/api/notices?after=${after}`);
+      if (!res.ok) throw new Error(String(res.status));
+      const { notices, last } = await res.json();
+      after = last;
+      for (const n of notices) {
+        if (!Notification.isSupported() || (n.kind === "done" && win && !win.isDestroyed() && win.isFocused())) continue;
+        const box = new Notification({ title: n.title, body: n.text, silent: n.kind === "done" });
+        shown.add(box);
+        if (shown.size > 50) shown.delete(shown.values().next().value);
+        box.on("click", () => { shown.delete(box); openRun(n.run); });
+        box.show();
+      }
+    } catch {
+      await new Promise((r) => setTimeout(r, 5000)); // the backend is busy or gone
+    }
+  }
+}
+
+async function openRun(id) {
+  if (!win || win.isDestroyed()) {
+    await createWindow();
+    if (!win || win.isDestroyed()) return;
+    await new Promise((r) => win.webContents.once("did-finish-load", r));
+    await new Promise((r) => setTimeout(r, 600)); // the UI loads its state first
+  }
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+  send("open-run:" + id);
+}
+
 /** Tell the focused window which menu action fired. */
 const send = (action) => win && !win.isDestroyed() && win.webContents.send("menu", action);
 
 async function createWindow() {
   let url;
   try {
-    url = await startBackend();
+    // reopening the window on macOS must not start a second backend
+    if (!running || (backend && backend.exitCode !== null)) running = await startBackend();
+    url = running;
+    if (!watching) { watching = true; watchNotices(url); }
   } catch (err) {
     dialog.showErrorBox("Devtil could not start",
       `${err.message}\n\nThe app could not launch its backend, so there is nothing to show. ` +
@@ -158,6 +204,8 @@ async function createWindow() {
   initAutoUpdate();
 }
 
+let watching = false;
+
 // The UI owns the theme; the shell follows it so the native frame never
 // disagrees with what is inside it.
 ipcMain.on("theme", (_event, next) => {
@@ -190,4 +238,5 @@ app.on("activate", () => {
   if (BrowserWindow.getAllWindows().length === 0) createWindow();
 });
 app.on("window-all-closed", () => { if (!isMac) app.quit(); });
+app.on("before-quit", () => { quitting = true; });
 app.on("quit", () => backend?.kill());

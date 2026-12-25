@@ -414,6 +414,10 @@ Picking one opens it in the editor and adds the agents it needs.
   the same commit and on the branch with the changes so far, your own corrections
   there included. Edit the workflow first if a step's task was the problem. If
   there are new commits, it asks you to run the whole workflow instead.
+- **Notifications** from your computer tell you when a run finishes, fails or
+  waits for your approval; a click opens it. The desktop app shows them also with
+  its window closed on macOS. In a browser, allow them once under *CLIs &
+  connections*, where you can also limit them or switch them off.
 - **Spending limits** per run, day and month are under *CLIs & connections*.
   Claude Code reports its costs and is stopped mid-step at the limit. Other CLIs
   report none, so say what one call should count for; steps running side by side

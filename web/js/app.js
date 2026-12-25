@@ -1110,6 +1110,33 @@ still a delete.`;
     if (inAgents()) DevtilAgents.enter();
     else DevtilAgents.refresh().then(renderSpace);
     connectDesktopShell();
+    if (!window.devtilDesktop) watchNotices();
+  }
+
+  function openWorkflowRun(id) {
+    if (!DevtilAgents.openRun(id)) return; // something unsaved is open
+    if (inAgents()) renderAll(); else setSpace("agents");
+  }
+
+  // Runs that ended or wait for an approval, as notifications of the browser.
+  // The desktop app does this itself.
+  async function watchNotices() {
+    if (!("Notification" in window)) return;
+    let after = -1;
+    for (;;) {
+      try {
+        const r = await fetch("/api/notices?after=" + after);
+        if (!r.ok) return; // workflows are not available
+        const { notices, last } = await r.json();
+        after = last;
+        for (const n of notices) {
+          if (Notification.permission !== "granted" || (n.kind === "done" && document.hasFocus())) continue;
+          // the tag keeps several open tabs from each showing it
+          const box = new Notification(n.title, { body: n.text, tag: "devtil-" + n.run + "-" + n.seq });
+          box.onclick = () => { window.focus(); openWorkflowRun(n.run); box.close(); };
+        }
+      } catch { await new Promise((ok) => setTimeout(ok, 5000)); }
+    }
   }
 
   // ---- desktop shell ----
@@ -1151,7 +1178,10 @@ still a delete.`;
       },
     };
     shell.onMenu((action) => {
-      try { actions[action]?.(); } catch (e) { reportClientError("menu " + action + ": " + e.message); }
+      try {
+        if (action.startsWith("open-run:")) { openWorkflowRun(action.slice(9)); return; }
+        actions[action]?.();
+      } catch (e) { reportClientError("menu " + action + ": " + e.message); }
     });
   }
 

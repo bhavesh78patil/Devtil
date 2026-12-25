@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/bhavesh78patil/devtil/internal/agents"
 	"github.com/bhavesh78patil/devtil/internal/flows"
@@ -165,6 +166,14 @@ func (s *Server) flowRoutes(mux *http.ServeMux) {
 		return map[string]any{"prs": list}, err
 	})
 
+	handle("GET /api/notices", func(r *http.Request) (any, error) {
+		after, err := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
+		if err != nil {
+			after = -1
+		}
+		list, last := s.flows.Notices(r.Context(), after, 25*time.Second)
+		return map[string]any{"notices": list, "last": last}, nil
+	})
 	handle("GET /api/runs/{id}", func(r *http.Request) (any, error) {
 		run, logs, err := s.flows.Run(r.PathValue("id"))
 		return map[string]any{"run": run, "logs": logs}, err

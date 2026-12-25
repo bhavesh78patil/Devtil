@@ -129,6 +129,10 @@ type Engine struct {
 	settings Settings
 	state    schedState
 	spend    map[string]Spend // by day
+	notices  []Notice
+	seq      int64
+	noticed  chan struct{} // closed when there is a new one
+
 	active   map[string]*active
 	sem      chan struct{}
 	stopping bool
@@ -147,7 +151,7 @@ func New(dir string, code *codegraph.Store, bundle func() (*okf.Bundle, error), 
 	if err != nil {
 		return nil, err
 	}
-	e := &Engine{dir: dir, code: code, bundle: bundle, endpoint: endpoint, active: map[string]*active{}, quit: make(chan struct{})}
+	e := &Engine{dir: dir, code: code, bundle: bundle, endpoint: endpoint, active: map[string]*active{}, noticed: make(chan struct{}), quit: make(chan struct{})}
 	e.noHooks = filepath.Join(dir, "no-hooks")
 	if err := os.MkdirAll(e.noHooks, 0o700); err != nil {
 		return nil, err
@@ -516,6 +520,7 @@ func (e *Engine) finish(a *active, err error) {
 		case err != nil:
 			r.Status, r.Error = Failed, err.Error()
 		}
+		e.ended(r)
 	})
 	e.mu.Lock()
 	delete(e.active, a.run.ID)
@@ -633,7 +638,10 @@ func (x *execution) step(ctx context.Context, i int, s Step) {
 		e.mu.Lock()
 		a.gates[s.ID] = gate
 		e.mu.Unlock()
-		set(func(s *StepRun) { s.Status = Waiting })
+		set(func(st *StepRun) {
+			st.Status = Waiting
+			e.notify(a.run, Waiting, "needs your approval", "Before the step "+s.Name)
+		})
 		select {
 		case ok := <-gate:
 			if !ok {

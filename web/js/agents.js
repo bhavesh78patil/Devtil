@@ -822,6 +822,13 @@ Search your memory with \`memory_search\` before investigating, and record what 
   return {
     init, enter, refresh, renderSidebar, renderMain, bindSidebar,
     count: () => agents.length,
+    openRun: (id) => {
+      if (draft && dirty) return false;
+      draft = null;
+      space().agentsView = "flows";
+      window.DevtilFlows.openRun(id);
+      return true;
+    },
     hasUnsaved: () => dirty,
   };
 })();

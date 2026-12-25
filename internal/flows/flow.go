@@ -343,6 +343,7 @@ type Settings struct {
 	MaxDayCost   float64 `json:"maxDayCost,omitempty"`
 	MaxMonthCost float64 `json:"maxMonthCost,omitempty"`
 	CallCost     float64 `json:"callCost,omitempty"`
+	Notify       string  `json:"notify,omitempty"` // all, attention or off
 }
 
 var envOK = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
@@ -352,6 +353,9 @@ func (s *Settings) normalize() error {
 		s.MaxParallel = 3
 	}
 	s.MaxParallel = min(s.MaxParallel, 10)
+	if s.Notify != NotifyAttention && s.Notify != NotifyOff {
+		s.Notify = NotifyAll
+	}
 	for _, v := range []float64{s.MaxRunCost, s.MaxDayCost, s.MaxMonthCost, s.CallCost} {
 		if v < 0 || v > 1e6 {
 			return errors.New("a spending limit is a number of dollars, or empty for none")
