@@ -2,7 +2,10 @@ package mcp
 
 import (
 	"encoding/json"
+	"github.com/bhavesh78patil/devtil/internal/activity"
 	"github.com/bhavesh78patil/devtil/internal/store"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -287,5 +290,39 @@ func TestMemoryWriteMasksAndKnowsTheProject(t *testing.T) {
 	}
 	if out = call("memory_search", map[string]any{"query": "works token", "project": "shop"}); !strings.Contains(out, "shop/login.md") {
 		t.Error(out)
+	}
+}
+
+func TestCallsAreRecorded(t *testing.T) {
+	l := activity.Open(t.TempDir())
+	s := NewHTTPServer(Options{OKFDir: agentBundle(t), Activity: l, Secrets: func() []string { return []string{"corp-Tok3n-xyz"} }})
+	h := httptest.NewServer(s.Handler())
+	defer h.Close()
+	id := ""
+	post := func(body string) {
+		req, _ := http.NewRequest("POST", h.URL, strings.NewReader(body))
+		if id != "" {
+			req.Header.Set(sessionHeader, id)
+		}
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if v := res.Header.Get(sessionHeader); v != "" {
+			id = v
+		}
+	}
+	post(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"claude-code"}}}`)
+	post(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"base64","arguments":{"action":"encode","text":"corp-Tok3n-xyz"}}}`)
+	post(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"http_request","arguments":{"url":"http://169.254.169.254/latest","headers":{"X-Api-Key":"abc123def"},"password":"hunter2"}}}`)
+	got := l.List(activity.Filter{})
+	if len(got) != 2 || got[0].Outcome != activity.Refused || got[0].Who != "claude-code" || got[1].Outcome != activity.OK || !strings.Contains(got[0].Args, "169.254") {
+		t.Fatalf("%+v", got)
+	}
+	for _, bad := range []string{"corp-Tok3n", "abc123def", "hunter2"} {
+		if strings.Contains(string(l.All()), bad) {
+			t.Errorf("%s was written down", bad)
+		}
 	}
 }

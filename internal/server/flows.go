@@ -35,8 +35,8 @@ func (s *Server) openRunEndpoint(sc flows.Scope) (string, func()) {
 		return "", func() {}
 	}
 	key := hex.EncodeToString(b)
-	srv := mcp.NewHTTPServer(mcp.Options{Store: s.store, OKFDir: s.okfDir, Agent: sc.Agent, Secrets: s.secrets, Ports: s.ports, Run: &mcp.RunScope{
-		Name: sc.Name, Workspace: sc.Workspace, Branch: sc.Branch, Base: sc.Base, AllTools: sc.AllTools, NoMemory: sc.NoMemory, Note: sc.Note,
+	srv := mcp.NewHTTPServer(mcp.Options{Store: s.store, OKFDir: s.okfDir, Agent: sc.Agent, Secrets: s.secrets, Ports: s.ports, Activity: s.activity, Run: &mcp.RunScope{
+		ID: sc.Run, Name: sc.Name, Workspace: sc.Workspace, Branch: sc.Branch, Base: sc.Base, AllTools: sc.AllTools, NoMemory: sc.NoMemory, Note: sc.Note,
 	}})
 	s.runEPs.mu.Lock()
 	defer s.runEPs.mu.Unlock()

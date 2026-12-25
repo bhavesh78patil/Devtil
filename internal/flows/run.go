@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/bhavesh78patil/devtil/internal/activity"
 	"github.com/bhavesh78patil/devtil/internal/agents"
 	"github.com/bhavesh78patil/devtil/internal/codegraph"
 	"github.com/bhavesh78patil/devtil/internal/logging"
@@ -82,6 +83,7 @@ func (r *Run) over() bool { return r.Status != Running && r.Status != Waiting &&
 
 // Scope is what a step's own MCP endpoint is bound to.
 type Scope struct {
+	Run       string
 	Agent     string
 	Name      string // who comments are from when there is no agent
 	Workspace string
@@ -111,6 +113,8 @@ type Engine struct {
 	// Mask, if set, takes credentials out of what goes to a CLI, and so to
 	// its provider, or onto a pull request. Set before anything runs.
 	Mask func(string) string
+	// Activity, if set, records what runs. Set before anything runs.
+	Activity *activity.Log
 
 	mu       sync.Mutex
 	flows    []Flow
@@ -346,6 +350,7 @@ func (e *Engine) Start(flowID, trigger, branch, input string, pr *PR) (Run, erro
 	}
 	e.active[r.ID] = a
 	e.persist(r)
+	e.record(r, f.Name, "started a run", "by: "+trigger, nil)
 	e.wg.Add(1)
 	go func() {
 		defer e.wg.Done()
@@ -356,6 +361,15 @@ func (e *Engine) Start(flowID, trigger, branch, input string, pr *PR) (Run, erro
 }
 
 func stamp(t time.Time) string { return t.UTC().Format(time.RFC3339) }
+
+// record notes something a run did.
+func (e *Engine) record(r *Run, who, what, args string, err error) {
+	x := activity.Entry{Via: "workflow", Who: who, What: what, On: r.Workspace, Args: e.mask(args), Run: r.ID}
+	if err != nil {
+		x.Outcome, x.Detail = activity.Error, e.mask(err.Error())
+	}
+	e.Activity.Add(x)
+}
 
 func (e *Engine) mask(s string) string {
 	s = codegraph.MaskSecrets(s)
@@ -435,7 +449,9 @@ func (e *Engine) execute(ctx context.Context, a *active) {
 		e.release(t)
 	}
 	if ctx.Err() == nil && f.PostToPR && r.PR != nil {
-		if err := e.post(ctx, x); err != nil {
+		err := e.post(ctx, x)
+		e.record(r, f.Name, "posted on a pull request", r.PR.URL, err)
+		if err != nil {
 			e.finish(a, fmt.Errorf("the review was not posted: %w", err))
 			return
 		}
@@ -472,6 +488,7 @@ func (e *Engine) finish(a *active, err error) {
 	delete(e.active, a.run.ID)
 	e.mu.Unlock()
 	logging.Logf("flows: run %s ended: %s", a.run.ID, a.run.Status)
+	e.record(a.run, a.flow.Name, "ended a run", "status: "+a.run.Status, err)
 	e.prune()
 }
 
@@ -664,7 +681,7 @@ func (x *execution) call(ctx context.Context, i int, s Step, prior []StepRun) (r
 	fork := r.PR != nil && r.PR.Fork
 	url := ""
 	if t.mcp {
-		sc := Scope{Agent: s.Agent, Name: s.Name, Workspace: r.Workspace, Branch: x.branch, Base: x.base(), AllTools: s.AllTools, NoMemory: fork}
+		sc := Scope{Run: r.ID, Agent: s.Agent, Name: s.Name, Workspace: r.Workspace, Branch: x.branch, Base: x.base(), AllTools: s.AllTools, NoMemory: fork}
 		if x.t.work != "" {
 			sc.Note = "on branch " + x.t.work
 		}
@@ -687,6 +704,7 @@ func (x *execution) call(ctx context.Context, i int, s Step, prior []StepRun) (r
 	defer cancel()
 	c := call{dir: x.t.dir, tmp: tmp, prompt: e.mask(buildPrompt(in)), model: s.Model, edit: s.Access == Edit, commands: s.Commands, mcp: url}
 	res, err = e.invoke(stepCtx, t, bin, c, log)
+	e.record(r, s.Name, "ran "+t.label, "access: "+s.Access, err)
 	notes := []string{}
 	keep := func() {
 		// also after a failure or a stop: half a change on a branch can be
@@ -742,6 +760,7 @@ func (x *execution) call(ctx context.Context, i int, s Step, prior []StepRun) (r
 			c.prompt = prompt + "\n\n" + e.mask(failure(r.ID, bad, s.Tries-try))
 			again, cancel := context.WithTimeout(ctx, time.Duration(s.Timeout)*time.Minute)
 			next, ierr := e.invoke(again, t, bin, c, log)
+			e.record(r, s.Name, "ran "+t.label, fmt.Sprintf("access: %s · try: %d", s.Access, try+1), ierr)
 			cancel()
 			next.cost += res.cost
 			if next.text == "" {
@@ -868,6 +887,7 @@ func (e *Engine) Decide(run, step string, ok bool) error {
 		return errors.New("nothing is waiting for approval there")
 	}
 	a.gates[step] <- ok
+	e.record(a.run, "you", map[bool]string{true: "approved a step", false: "declined a step"}[ok], "step: "+step, nil)
 	delete(a.gates, step)
 	return nil
 }

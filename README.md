@@ -410,6 +410,9 @@ Picking one opens it in the editor and adds the agents it needs.
 - **Findings** become comments under Code Graph → Branch review. A workflow
   can also post them on the pull request, in your name. Only *Review new pull
   requests* starts with that ticked; look at it before you create it.
+- **Activity** lists every tool an agent called through Devtil, from any coding
+  tool, on which system, and whether it was refused, plus what workflows ran.
+  Search it or export it. It is kept for 90 days in `<data dir>/activity`.
 - **Team memory** is what one agent learned and every agent should know. An
   agent adds to it with `memory_write` and `shared: true`; you can add and
   remove notes under *Team memory*. It is stored in `/agents/_team/memory/`.

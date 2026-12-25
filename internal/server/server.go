@@ -20,6 +20,7 @@ import (
 	"github.com/gorilla/websocket"
 	"golang.org/x/crypto/ssh"
 
+	"github.com/bhavesh78patil/devtil/internal/activity"
 	"github.com/bhavesh78patil/devtil/internal/clients"
 	"github.com/bhavesh78patil/devtil/internal/flows"
 	"github.com/bhavesh78patil/devtil/internal/kube"
@@ -33,8 +34,9 @@ import (
 const maxStateBytes = 50 << 20 // 50 MiB of workspace state is plenty
 
 type Server struct {
-	store *store.Store
-	web   fs.FS
+	store    *store.Store
+	activity *activity.Log
+	web      fs.FS
 	// okfDir is the Open Knowledge Format bundle the Knowledge Graph tool
 	// reads and writes — the same bundle `devtil mcp` gives agents.
 	okfDir string
@@ -61,9 +63,11 @@ func New(st *store.Store, web fs.FS, okfDir string) *Server {
 	} else {
 		opt.Flows = flowRunner{s.flows}
 	}
+	s.activity = activity.Open(filepath.Join(filepath.Dir(st.Path()), "activity"))
+	opt.Activity = s.activity
 	s.mcp = mcp.NewHTTPServer(opt)
 	if s.flows != nil {
-		s.flows.Mask = s.mcp.Mask
+		s.flows.Mask, s.flows.Activity = s.mcp.Mask, s.activity
 	}
 	return s
 }
@@ -99,6 +103,8 @@ func (s *Server) Handler() http.Handler {
 		writeJSON(w, map[string]any{"ok": true, "kubectl": kube.Available(), "ssh": kube.SSHAvailable()})
 	})
 
+	mux.HandleFunc("GET /api/activity", s.listActivity)
+	mux.HandleFunc("GET /api/activity/export", s.exportActivity)
 	mux.HandleFunc("GET /api/state", s.getState)
 	mux.HandleFunc("PUT /api/state", s.putState)
 	mux.HandleFunc("POST /api/proxy", s.doProxy)

@@ -133,7 +133,7 @@ Leave out a heading that no step covered. Do not quote the ticket at length. Do 
     timer = setTimeout(async () => {
       if (!root || !root.isConnected) return;
       if (draft || (document.activeElement && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName) && root.contains(document.activeElement))) return watch();
-      if (tab === "clis" || tab === "memory") return watch();
+      if (tab !== "flows" && tab !== "runs" && !runId) return watch();
       await load();
       if (runId) await loadRun();
       if (root && !draft) draw();
@@ -144,13 +144,13 @@ Leave out a heading that no step covered. Do not quote the ticket at length. Do 
     if (!root || !root.isConnected) return;
     const top = root.querySelector(".fl-body")?.scrollTop || 0;
     if (error && !data) { root.replaceChildren(el("div", { class: "set-error", text: error })); return; }
-    const body = el("div", { class: "fl-body" }, draft ? editor() : runId ? runView() : tab === "runs" ? runsView() : tab === "clis" ? cliView() : tab === "memory" ? memoryView() : flowsView());
+    const body = el("div", { class: "fl-body" }, draft ? editor() : runId ? runView() : tab === "runs" ? runsView() : tab === "clis" ? cliView() : tab === "memory" ? memoryView() : tab === "activity" ? activityView() : flowsView());
     root.replaceChildren(el("div", { class: "fl" }, [head(), draft || runId ? null : tabs(), body]));
     body.scrollTop = top;
     watch();
   }
 
-  function go(next) { tab = next; draft = null; runId = ""; runData = null; if (next === "memory") memories = null; draw(); }
+  function go(next) { tab = next; draft = null; runId = ""; runData = null; if (next === "memory") memories = null; if (next === "activity") seen = null; draw(); }
 
   function head() {
     const paused = data.settings.paused;
@@ -170,7 +170,7 @@ Leave out a heading that no step covered. Do not quote the ticket at length. Do 
   }
 
   function tabs() {
-    return el("div", { class: "subtabs" }, [["flows", "Workflows"], ["runs", "Runs"], ["clis", "CLIs & connections"], ["memory", "Team memory"]].map(([id, label]) =>
+    return el("div", { class: "subtabs" }, [["flows", "Workflows"], ["runs", "Runs"], ["clis", "CLIs & connections"], ["memory", "Team memory"], ["activity", "Activity"]].map(([id, label]) =>
       el("button", { class: tab === id ? "active" : "", text: label, onclick: () => go(id) })));
   }
 
@@ -687,6 +687,37 @@ Leave out a heading that no step covered. Do not quote the ticket at length. Do 
         })()),
       ]),
     ];
+  }
+
+  // ---- activity ----
+
+  let seen = null, seenText = "", seenOutcome = "";
+
+  async function findActivity(list) {
+    try {
+      seen = (await api("GET", `/api/activity?q=${encodeURIComponent(seenText)}&outcome=${seenOutcome}`)).entries;
+      if (!list.isConnected) return;
+      list.replaceChildren(...(seen.length ? seen.map((a) => el("div", { class: "fl-act" }, [
+        el("span", { class: "ag-mem-when", text: clock(a.time) }),
+        el("span", { class: "fl-st " + ({ ok: "done", error: "failed", refused: "waiting" }[a.outcome] || ""), text: a.outcome }),
+        el("div", { class: "fl-act-what" }, [
+          el("div", {}, [el("b", { text: a.what }), a.on && a.via !== "workflow" ? " on " + a.on : "", el("span", { class: "ag-mem-when", text: "  " + a.who + (a.ms ? ` · ${a.ms} ms` : "") }),
+            a.run ? el("button", { class: "btn xs", text: "Run", onclick: () => openRun(a.run) }) : null]),
+          a.args ? el("code", { text: a.args }) : null,
+          a.detail ? el("div", { class: "set-note warn", text: a.detail }) : null])])) : [el("div", { class: "ag-empty", text: seenText || seenOutcome ? "Nothing matches." : "Nothing yet. Every tool an agent calls through Devtil shows up here." })]));
+    } catch (e) { list.replaceChildren(el("div", { class: "set-error", text: e.message })); }
+  }
+
+  function activityView() {
+    const list = el("div", { class: "fl-acts" }, [el("div", { class: "set-loading", text: "Loading…" })]);
+    const q = el("input", { type: "search", placeholder: "Search by tool, system, agent, topic…", value: seenText });
+    q.addEventListener("input", Devtil.debounce(() => { seenText = q.value; findActivity(list); }, 250));
+    setTimeout(() => findActivity(list));
+    return [
+      el("p", { class: "set-lead", text: "Every tool an agent called through Devtil, on which system, and whether it was refused, plus what your workflows ran. Results are not kept, and credentials in what was asked are masked. It stays on this computer for 90 days. What a coding tool does by itself, such as reading files, does not pass through Devtil and is not here; a workflow step's own log has it." }),
+      el("div", { class: "ag-row" }, [q, select([["", "Everything"], ["refused", "Refused"], ["error", "Errors"], ["ok", "Successful"]], seenOutcome, (v) => { seenOutcome = v; findActivity(list); }),
+        el("button", { class: "btn", text: "Refresh", onclick: () => findActivity(list) }), el("a", { class: "btn", href: "/api/activity/export", download: "devtil-activity.jsonl", text: "Export" })]),
+      list];
   }
 
   // ---- team memory ----

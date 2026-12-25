@@ -2059,6 +2059,10 @@ button.fl-node { cursor: pointer; }
 .fl-checks { font-family: var(--mono); font-size: 12px; min-height: 0; }
 .fl-checklist { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; }
 .fl-checklist summary { cursor: pointer; }
+.fl-acts { display: flex; flex-direction: column; }
+.fl-act { display: grid; grid-template-columns: 96px 64px minmax(0, 1fr); gap: 10px; align-items: baseline; padding: 8px 2px; border-bottom: 1px solid var(--border); font-size: 13px; }
+.fl-act-what { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.fl-act code { font-size: 11.5px; color: var(--text-dim); overflow-wrap: anywhere; }
 .fl-out { font-size: 13px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
 .fl-log { max-height: 320px; overflow: auto; white-space: pre-wrap; font-size: 11.5px; }
 .fl-dialog { display: flex; flex-direction: column; gap: 12px; width: min(520px, 92vw); }

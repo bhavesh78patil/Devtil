@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/bhavesh78patil/devtil/internal/activity"
 	"github.com/bhavesh78patil/devtil/internal/agents"
 	"github.com/bhavesh78patil/devtil/internal/codegraph"
 	"github.com/bhavesh78patil/devtil/internal/flows"
@@ -199,7 +200,7 @@ func memoryCommand(argv []string, stdin io.Reader, out io.Writer) error {
 }
 
 func mcpOptions(dir string, st *store.Store, bundle, agent string) mcp.Options {
-	return mcp.Options{Store: st, OKFDir: bundle, Agent: agent,
+	return mcp.Options{Activity: activity.Open(filepath.Join(dir, "activity")), Store: st, OKFDir: bundle, Agent: agent,
 		Secrets: func() []string { return flows.SecretsIn(filepath.Join(dir, "flows")) },
 		Ports:   func() []int { return []int{server.LoadConfig(dir).Port} }}
 }

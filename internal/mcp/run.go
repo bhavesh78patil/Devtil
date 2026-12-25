@@ -13,6 +13,7 @@ import (
 // one it merges into, and only tools that read,
 // unless the step says otherwise.
 type RunScope struct {
+	ID        string // the run it belongs to
 	Name      string // who its comments are from when it has no agent
 	Workspace string
 	Branch    string

@@ -99,6 +99,11 @@ func (x *execution) checks(ctx context.Context, i int, s Step, try int, log io.W
 			return nil, err
 		}
 		c.Try = try
+		var failed error
+		if !c.OK {
+			failed = errors.New("it failed")
+		}
+		x.e.record(x.a.run, s.Name, "ran a check", command, failed)
 		x.e.update(x.a, func(r *Run) { r.Steps[i].Checks = append(r.Steps[i].Checks, c) })
 		if !c.OK {
 			return &c, nil

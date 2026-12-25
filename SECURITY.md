@@ -87,6 +87,13 @@ did not come from this machine — that is the DNS-rebinding protection the MCP
 spec requires, and it stops a page on the internet from driving your tools
 through your browser.
 
+**What agents did is written down.** Each tool call is recorded with who made
+it, the system, the arguments and the outcome, under *Workflows → Activity* and
+in `<data dir>/activity`. Credentials in arguments are masked and results are
+left out. Statements and messages an agent sent are in it, so treat it like a
+log. No tool lets an agent read it, but it is a plain file: a program running as
+you could change it. What a coding tool does by itself is not in it.
+
 **What masking cannot do.** Credentials that are not saved in Devtil are found
 by name and shape. A password in a column called `note`, or one that a query
 splits or encodes on purpose, is not. Give agents accounts that cannot read
