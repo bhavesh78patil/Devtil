@@ -269,6 +269,55 @@ func (s *Store) Find(ref string) (Workspace, string, error) {
 	return Workspace{}, "", fmt.Errorf("no workspace %q — there are: %s", ref, strings.Join(names, ", "))
 }
 
+// Project names the project a caller means, for things that are kept per
+// project: a workspace's name, or that of the repository or folder at a path.
+// Any other name stays as it is.
+func (s *Store) Project(ref string) string {
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return ""
+	}
+	if w, _, err := s.Find(ref); err == nil {
+		return w.Name
+	}
+	if !filepath.IsAbs(ref) {
+		return ref
+	}
+	if name := repoName(ref); name != "" {
+		return name
+	}
+	return filepath.Base(filepath.Clean(ref))
+}
+
+// ProjectAt is Project for a folder, or empty if it is in no project.
+func (s *Store) ProjectAt(dir string) string {
+	if w, _, err := s.Find(dir); err == nil && filepath.IsAbs(dir) {
+		return w.Name
+	}
+	return repoName(dir)
+}
+
+// repoName is the folder name of the repository around a path, which for a
+// linked worktree is the one it was made from.
+func repoName(p string) string {
+	for p = filepath.Clean(p); ; p = filepath.Dir(p) {
+		git := filepath.Join(p, ".git")
+		if st, err := os.Stat(git); err == nil {
+			if !st.IsDir() {
+				raw, _ := os.ReadFile(git)
+				at := filepath.ToSlash(strings.TrimSpace(strings.TrimPrefix(string(raw), "gitdir:")))
+				if i := strings.Index(at, "/.git/worktrees/"); i > 0 {
+					return filepath.Base(at[:i])
+				}
+			}
+			return filepath.Base(p)
+		}
+		if filepath.Dir(p) == p {
+			return ""
+		}
+	}
+}
+
 func within(p, root string) bool {
 	return p == root || strings.HasPrefix(p, strings.TrimSuffix(root, string(filepath.Separator))+string(filepath.Separator))
 }

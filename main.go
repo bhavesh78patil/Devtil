@@ -18,8 +18,10 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime"
+	"syscall"
 
 	"github.com/bhavesh78patil/devtil/internal/agents"
 	"github.com/bhavesh78patil/devtil/internal/logging"
@@ -38,6 +40,12 @@ func main() {
 		switch os.Args[1] {
 		case "mcp":
 			runMCP(os.Args[2:])
+			return
+		case "memory":
+			if err := memoryCommand(os.Args[2:], os.Stdin, os.Stdout); err != nil {
+				fmt.Fprintln(os.Stderr, "devtil memory:", err)
+				os.Exit(1)
+			}
 			return
 		case "help", "-h", "--help":
 			usage()
@@ -83,6 +91,18 @@ func main() {
 	}
 	srv := server.New(st, web, filepath.Join(dir, "knowledge"))
 	srv.SetListening(dir, bound)
+	go srv.Protect() // may wait for a keychain to be unlocked
+	srv.Schedule()
+
+	// Closing Devtil also stops the coding CLIs its workflows started.
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		<-stop
+		signal.Stop(stop) // a second Ctrl+C ends it at once
+		srv.Close()
+		os.Exit(0)
+	}()
 	log.Fatal(http.Serve(ln, srv.Handler()))
 }
 
@@ -122,6 +142,7 @@ func usage() {
 Usage:
   devtil [flags]        start the workbench and open it in a browser
   devtil mcp [flags]    expose the tools to an AI agent over MCP on stdio
+  devtil memory …       search, list and add to what the agents remember
 
 Flags for the workbench:
   -port int      port to listen on, 0 picks a free one (default: the port
@@ -179,7 +200,7 @@ func runMCP(argv []string) {
 	}
 
 	logging.Logf("mcp: serving on stdio (state: %s, knowledge: %s, agent: %q)", st.Path(), bundle, *agent)
-	srv := mcp.NewServer(os.Stdin, os.Stdout, mcp.Options{Store: st, OKFDir: bundle, Agent: *agent})
+	srv := mcp.NewServer(os.Stdin, os.Stdout, mcpOptions(dir, st, bundle, *agent))
 	if err := srv.Serve(); err != nil {
 		fmt.Fprintf(os.Stderr, "devtil mcp: %v\n", err)
 		os.Exit(1)

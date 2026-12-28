@@ -1,6 +1,13 @@
 package mcp
 
 import (
+	"encoding/json"
+	"github.com/bhavesh78patil/devtil/internal/activity"
+	"github.com/bhavesh78patil/devtil/internal/store"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -10,15 +17,17 @@ import (
 
 // agentBundle creates a bundle holding one agent, the way the Agents space
 // saves it, and returns the bundle directory.
-func agentBundle(t *testing.T, a agents.Agent) string {
+func agentBundle(t *testing.T, list ...agents.Agent) string {
 	t.Helper()
 	dir := t.TempDir()
 	b, err := okf.Open(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := agents.Save(b, a, "test"); err != nil {
-		t.Fatal(err)
+	for _, a := range list {
+		if _, err := agents.Save(b, a, "test"); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return dir
 }
@@ -248,4 +257,72 @@ func TestOKFToolsCannotTouchAgents(t *testing.T) {
 		t.Fatalf("definition changed: %+v %v", got, err)
 	}
 	c.mustCall("okf_write", map[string]any{"path": "/runbooks/agents-guide.md", "type": "Runbook", "body": "ok"})
+}
+
+func TestMemoryWriteMasksAndKnowsTheProject(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := okf.Open(filepath.Join(dir, "knowledge"))
+	agents.Save(b, agents.Agent{Name: "R", Memory: true}, "t")
+	s := NewHTTPServer(Options{Store: st, OKFDir: b.Root(), Agent: "r", Secrets: func() []string { return []string{"corp-Tok3n-xyz"} }})
+	shop := filepath.Join(t.TempDir(), "shop")
+	os.MkdirAll(filepath.Join(shop, ".git"), 0o755)
+	call := func(tool string, args map[string]any) string {
+		raw, _ := json.Marshal(args)
+		v, rerr := s.route(request{Method: "tools/call", Params: json.RawMessage(`{"name":"` + tool + `","arguments":` + string(raw) + `}`)}, s.loadPolicy())
+		if rerr != nil {
+			t.Fatal(rerr)
+		}
+		out, _ := json.Marshal(v)
+		return string(out)
+	}
+	call("memory_write", map[string]any{"title": "Login", "body": "old"})
+	out := call("memory_write", map[string]any{"title": "Login", "body": "token corp-Tok3n-xyz works", "project": filepath.Join(shop, "src")})
+	if !strings.Contains(out, "/agents/r/memory/shop/login.md") || !strings.Contains(out, "memory_forget") {
+		t.Error(out)
+	}
+	d, err := b.Read("/agents/r/memory/shop/login.md")
+	if err != nil || strings.Contains(d.Body, "corp-Tok3n") || d.Frontmatter["project"] != "shop" {
+		t.Errorf("%+v %v", d, err)
+	}
+	if out = call("memory_search", map[string]any{"query": "works token", "project": "shop"}); !strings.Contains(out, "shop/login.md") {
+		t.Error(out)
+	}
+}
+
+func TestCallsAreRecorded(t *testing.T) {
+	l := activity.Open(t.TempDir())
+	s := NewHTTPServer(Options{OKFDir: agentBundle(t), Activity: l, Secrets: func() []string { return []string{"corp-Tok3n-xyz"} }})
+	h := httptest.NewServer(s.Handler())
+	defer h.Close()
+	id := ""
+	post := func(body string) {
+		req, _ := http.NewRequest("POST", h.URL, strings.NewReader(body))
+		if id != "" {
+			req.Header.Set(sessionHeader, id)
+		}
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if v := res.Header.Get(sessionHeader); v != "" {
+			id = v
+		}
+	}
+	post(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"claude-code"}}}`)
+	post(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"base64","arguments":{"action":"encode","text":"corp-Tok3n-xyz"}}}`)
+	post(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"http_request","arguments":{"url":"http://169.254.169.254/latest","headers":{"X-Api-Key":"abc123def"},"password":"hunter2"}}}`)
+	got := l.List(activity.Filter{})
+	if len(got) != 2 || got[0].Outcome != activity.Refused || got[0].Who != "claude-code" || got[1].Outcome != activity.OK || !strings.Contains(got[0].Args, "169.254") {
+		t.Fatalf("%+v", got)
+	}
+	for _, bad := range []string{"corp-Tok3n", "abc123def", "hunter2"} {
+		if strings.Contains(string(l.All()), bad) {
+			t.Errorf("%s was written down", bad)
+		}
+	}
 }

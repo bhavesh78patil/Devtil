@@ -94,6 +94,8 @@ window.DevtilAgents = (() => {
   let memories = null;       // memories of the selected agent
   let openMemory = null;     // { path, body, title, type } being viewed
 
+  let scores = [];           // how each reviewer's findings fared
+
   const space = () => ctx.getState();
   const selected = () => space().activeAgent || "";
 
@@ -101,6 +103,7 @@ window.DevtilAgents = (() => {
     try {
       const [list, mi] = await Promise.all([api("GET", "/api/agents"), info ? Promise.resolve(info) : api("GET", "/api/mcp/info")]);
       agents = list.agents || [];
+      scores = (await api("GET", "/api/code/quality").catch(() => ({}))).scores || [];
       info = mi;
       loadError = "";
     } catch (e) {
@@ -111,6 +114,26 @@ window.DevtilAgents = (() => {
 
   function init(c) {
     ctx = c;
+    window.DevtilFlows.init({
+      agents: () => agents.map((x) => x.agent),
+      ensureTeam: async (slugs) => {
+        await addTeam(TEAM.filter((t) => slugs.includes(slugOf(t.name))));
+        const missing = slugs.filter((s) => !agents.some((x) => x.agent.slug === s));
+        if (missing.length) throw new Error("These agents are missing: " + missing.join(", "));
+      },
+    });
+  }
+  const slugOf = (name) => name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+  const inFlows = () => space().agentsView === "flows";
+
+  async function openFlows() {
+    if (dirty && !(await confirmDialog("Discard unsaved changes to this agent?", { okLabel: "Discard", danger: true }))) return;
+    dirty = false;
+    draft = null;
+    space().activeAgent = "";
+    space().agentsView = "flows";
+    ctx.save();
+    ctx.rerender();
   }
 
   async function enter() {
@@ -133,6 +156,7 @@ window.DevtilAgents = (() => {
   async function select(slug) {
     if (dirty && !(await confirmDialog("Discard unsaved changes to this agent?", { okLabel: "Discard", danger: true }))) return;
     space().activeAgent = slug;
+    space().agentsView = "";
     ctx.save();
     if (!slug) draft = null;
     loadDraft();
@@ -150,6 +174,7 @@ window.DevtilAgents = (() => {
     dirty = true;
     subtab = "profile";
     space().activeAgent = "";
+    space().agentsView = "";
     ctx.rerender();
     document.querySelector(".ag-name-input")?.focus();
   }
@@ -266,6 +291,11 @@ window.DevtilAgents = (() => {
     ul.replaceChildren();
     if (!loaded) { ul.append(el("li", { class: "ag-empty", text: "Loading…" })); return; }
     if (loadError) { ul.append(el("li", { class: "ag-empty err", text: loadError })); return; }
+    ul.append(el("li", { class: "ag-item ag-flows-link" + (inFlows() ? " active" : ""), title: "Run agents in steps, on a schedule or on pull requests", onclick: openFlows }, [
+      el("span", { class: "glyph cat-infra sm", text: "WF", "aria-hidden": "true" }),
+      el("span", { class: "ag-item-name", text: "Workflows" }),
+      el("span", { class: "ag-item-count", text: "→" }),
+    ]));
     const q = sidebarQuery.trim().toLowerCase();
     const hits = agents.filter(({ agent: a }) => !q || [a.name, a.description, a.slug].join(" ").toLowerCase().includes(q));
     if (draft && !draft.slug) {
@@ -308,11 +338,37 @@ window.DevtilAgents = (() => {
   function drawMain() {
     if (!rootNode) return;
     if (!loaded) { rootNode.replaceChildren(el("div", { class: "set-loading", text: "Loading agents…" })); return; }
+    if (inFlows() && !draft) {
+      if (rootNode.querySelector(".fl")) return;
+      window.DevtilFlows.show(rootNode);
+      return;
+    }
+    window.DevtilFlows.hide();
     rootNode.replaceChildren(draft ? studio() : home());
   }
 
   function endpointFor(slug) {
     return `${location.origin}/mcp/agents/${slug}`;
+  }
+
+  // How each reviewer's findings fared: accepted if resolved, wrong if the
+  // developer dismissed them.
+  function qualitySection() {
+    if (!scores.length) return null;
+    return el("section", { class: "home-section" }, [
+      el("div", { class: "home-section-head" }, [el("span", { class: "eyebrow", text: "Review quality · last 90 days" })]),
+      el("div", { class: "ag-scores" }, scores.map((s) => {
+        const good = s.byYou + s.byAgents, all = good + s.dismissed;
+        const row = el("div", { class: "ag-score" }, [
+          el("span", { class: "ag-score-name", text: s.author }),
+          el("span", { class: "ag-score-pct", text: s.percent == null ? "–" : s.percent + "%", title: s.percent == null ? "Shown once 5 findings are decided" : "Share of the decided findings that were accepted" }),
+          el("span", { class: "ag-score-bar", "aria-hidden": "true" }, [el("i", { style: `width:${all ? (100 * good) / all : 0}%` })]),
+          el("span", { class: "ag-card-meta", text: `${good} accepted (${s.byYou} by you, ${s.byAgents} fixed by agents) · ${s.dismissed} dismissed · ${s.open} open` })]);
+        if (!(s.wrong || []).length) return row;
+        return el("details", {}, [el("summary", {}, [row]), el("div", { class: "ag-wrong" }, s.wrong.map((w) => el("div", {}, [el("b", { text: w.title }), el("span", { class: "ag-card-meta", text: `  ${w.severity} · ${w.workspace} · ${w.path}` }), el("div", { text: w.note || "No reason given" })])))]);
+      })),
+      el("div", { class: "set-note", text: "Resolve and Dismiss in the Code Graph tool, under Branch review, decide this. Dismiss what is wrong, with a reason: the reviewer sees it next time. What people answer on GitHub or Bitbucket is not counted. Open a row for the findings you dismissed." }),
+    ]);
   }
 
   function home() {
@@ -329,6 +385,7 @@ window.DevtilAgents = (() => {
         el("p", { text: "Define an agent once — its instructions, the tools and connections it may use, what it can read — and every coding tool that speaks MCP can load it. What it learns is written to the knowledge bundle as Open Knowledge Format, so Claude Code, Cursor and VS Code all share the same memory." }),
         el("div", { class: "home-cta" }, [
           el("button", { class: "btn primary", text: "+ New agent", onclick: () => startNew() }),
+          el("button", { class: "btn", text: "Workflows", onclick: openFlows }),
           el("button", { class: "btn", text: "Settings · MCP", onclick: () => ctx.openSettings() }),
         ]),
       ]),
@@ -350,6 +407,7 @@ window.DevtilAgents = (() => {
             ]),
           ]))),
       ]) : null,
+      qualitySection(),
       teamSection(),
       el("section", { class: "home-section" }, [
         el("div", { class: "home-section-head" }, [el("span", { class: "eyebrow quiet", text: "Start from a template" })]),
@@ -479,7 +537,7 @@ window.DevtilAgents = (() => {
 
   function capabilities() {
     const a = draft;
-    const groups = (info && info.groups ? info.groups : []).filter((g) => g.id !== "agents" && g.id !== "agent_admin" && g.id !== "code_admin" && g.id !== "knowledge");
+    const groups = (info && info.groups ? info.groups : []).filter((g) => g.id !== "agents" && g.id !== "agent_admin" && g.id !== "code_admin" && g.id !== "flows" && g.id !== "knowledge");
     const toolSet = new Set(a.tools || []);
     const groupSet = new Set(a.groups || []);
 
@@ -622,6 +680,7 @@ window.DevtilAgents = (() => {
       el("li", { class: "ag-mem" + (openMemory && openMemory.path === m.path ? " active" : ""), onclick: () => viewMemory(m) }, [
         el("div", { class: "ag-mem-top" }, [
           el("span", { class: "ag-mem-title", text: m.title }),
+          m.project ? el("span", { class: "tt-badge", title: "Project", text: m.project }) : null,
           el("span", { class: "tt-badge", text: m.type }),
         ]),
         m.description ? el("div", { class: "ag-mem-desc", text: m.description }) : null,
@@ -630,7 +689,7 @@ window.DevtilAgents = (() => {
 
     return el("div", { class: "ag-grid ag-mem-grid" }, [
       el("div", { class: "ag-col" }, [
-        el("div", { class: "ag-row" }, [search, el("button", { class: "btn primary", text: "+ Add", onclick: () => { openMemory = { path: "", title: "", body: "", type: "Memory", editing: true }; drawMain(); } })]),
+        el("div", { class: "ag-row" }, [search, el("button", { class: "btn primary", text: "+ Add", onclick: () => { openMemory = { path: "", title: "", body: "", type: "Memory", project: "", editing: true }; drawMain(); } })]),
         list,
       ]),
       el("div", { class: "ag-col grow" }, [memoryDetail()]),
@@ -640,7 +699,7 @@ window.DevtilAgents = (() => {
   async function viewMemory(m) {
     try {
       const doc = await api("GET", "/api/okf/doc?path=" + encodeURIComponent(m.path));
-      openMemory = { path: m.path, title: m.title, type: m.type, description: m.description, body: doc.body || "" };
+      openMemory = { path: m.path, title: m.title, type: m.type, project: m.project || "", description: m.description, body: doc.body || "" };
     } catch (e) {
       openMemory = { path: m.path, title: m.title, error: e.message };
     }
@@ -652,7 +711,7 @@ window.DevtilAgents = (() => {
     if (!m) {
       return el("div", { class: "ag-tip" }, [
         el("span", { class: "eyebrow quiet", text: "How memory works" }),
-        el("p", { text: "Each memory is a markdown concept the agent writes with memory_write. Writing the same title again updates it rather than adding a duplicate. When a coding tool loads the agent it gets the most recent memories up front and searches for the rest." }),
+        el("p", { text: "Each memory is a markdown concept the agent writes with memory_write. Writing the same title again updates it rather than adding a duplicate. One that names a project comes first when an agent works there; one without holds everywhere. What looks like a password or token is masked before it is saved. When a coding tool loads the agent it gets the most recent memories up front and searches for the rest." }),
       ]);
     }
     if (m.error) return el("div", { class: "set-error", text: m.error });
@@ -662,6 +721,7 @@ window.DevtilAgents = (() => {
       return el("div", { class: "ag-mem-view" }, [
         el("div", { class: "ag-mem-top" }, [
           el("h3", { text: m.title }),
+          el("span", { class: "tt-badge", text: m.project || "every project" }),
           el("span", { class: "tt-badge", text: m.type }),
         ]),
         el("code", { class: "ag-path", text: m.path }),
@@ -684,11 +744,12 @@ window.DevtilAgents = (() => {
     }
     const title = el("input", { type: "text", value: m.title, placeholder: "Title — also its identity" });
     const type = el("input", { type: "text", value: m.type || "Memory", placeholder: "Memory, Finding, Decision, Runbook…" });
+    const project = el("input", { type: "text", value: m.project || "", placeholder: "Empty: every project" });
     const body = el("textarea", { class: "ag-instructions", placeholder: "What to remember, in markdown." });
     body.value = m.body;
     const status = el("div", { class: "status-line dim" });
     return el("div", { class: "ag-mem-view" }, [
-      el("div", { class: "ag-row" }, [field("Title", "", title), field("Type", "", type)]),
+      el("div", { class: "ag-row" }, [field("Title", "", title), field("Type", "", type), field("Project", "", project)]),
       field("Body", "", body),
       status,
       el("div", { class: "ag-row" }, [
@@ -697,7 +758,7 @@ window.DevtilAgents = (() => {
           onclick: async () => {
             try {
               const res = await api("POST", `/api/agents/${draft.slug}/memory`, {
-                title: title.value, type: type.value, body: body.value, path: m.path || "",
+                title: title.value, type: type.value, body: body.value, path: m.path || "", project: project.value,
               });
               await refresh();
               openMemory = null;
@@ -785,6 +846,13 @@ Search your memory with \`memory_search\` before investigating, and record what 
   return {
     init, enter, refresh, renderSidebar, renderMain, bindSidebar,
     count: () => agents.length,
+    openRun: (id) => {
+      if (draft && dirty) return false;
+      draft = null;
+      space().agentsView = "flows";
+      window.DevtilFlows.openRun(id);
+      return true;
+    },
     hasUnsaved: () => dirty,
   };
 })();

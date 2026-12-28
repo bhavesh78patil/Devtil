@@ -31,7 +31,9 @@ func TestCodeGraphAPI(t *testing.T) {
 	do := func(method, url, body string, want int) string {
 		t.Helper()
 		w := httptest.NewRecorder()
-		h.ServeHTTP(w, httptest.NewRequest(method, url, strings.NewReader(body)))
+		req := httptest.NewRequest(method, url, strings.NewReader(body))
+		req.Host = "127.0.0.1:8347"
+		h.ServeHTTP(w, req)
 		if w.Code != want {
 			t.Fatalf("%s %s: %d %s", method, url, w.Code, w.Body)
 		}

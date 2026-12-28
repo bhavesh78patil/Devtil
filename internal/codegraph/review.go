@@ -98,7 +98,7 @@ func (g *Graph) Review(base string) (*Review, error) {
 		}
 		b := base
 		if b == "" {
-			b = defaultBase(r.path, g.targets[i].commit)
+			b = DefaultBase(r.path, g.targets[i].commit)
 		}
 		commit, err := resolveBranch(r.path, b)
 		if err != nil {
