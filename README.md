@@ -224,12 +224,30 @@ MCP only; your own Kube Console is not restricted.
   Secret, a projected service-account token or a CSI secret store; if it
   can't read the spec, it refuses the command. `kube_logs` with
   `source=file` follows the same path rules.
-- **Credentials are masked** in log and exec output (`password=…`,
-  `Authorization: Bearer …`, JWTs, AWS/GitHub/Slack/OpenAI-style keys,
-  private keys, `scheme://user:pass@`) before the model sees them.
 
-Settings → Guardrails can switch `kube_exec` to *unrestricted* and turn
-masking off. A connection labelled `production` stays read-only regardless.
+Settings → Guardrails can switch `kube_exec` to *unrestricted*. A connection
+labelled `production` stays read-only regardless.
+
+### Keeping secrets out of answers
+
+What a tool returns goes to the AI provider, so every answer and error passes
+one filter on its way out, whichever tool it came from:
+
+- **Credentials saved in Devtil never leave**, also not encoded, echoed by a
+  server or inside an error. This cannot be switched off. Only very plain
+  passwords (`postgres`) are let through, since they are ordinary words too.
+- **What looks like a credential is masked**: by field, column, header or
+  variable name (`password`, `apiKey`, `Set-Cookie`, `DB_PASSWORD=…`) and by
+  shape (JWTs, private keys, AWS/GitHub/Slack/OpenAI-style keys,
+  `scheme://user:pass@`). Settings → Guardrails can switch this part off.
+- **Saved credentials go only where you saved them for.** An agent cannot name
+  a saved connection and give another host, turn off its TLS, or have a
+  redirect carry its headers elsewhere.
+- **`ssh_exec` takes the same read-only commands** as `kube_exec`, plus
+  `journalctl` and `systemctl status`, and `sftp_read` the same path rules,
+  until you lift it in Settings → Guardrails.
+- **Devtil's own API and cloud metadata addresses** are out of reach for the
+  HTTP tools.
 
 ### Making agents actually use it
 
@@ -282,17 +300,20 @@ of other clients, and `agent_list` / `agent_load` take an `agent` argument.
 
 ### The code review team
 
-Six agents that work as they are. Add all of them with one click in the Agents
+Nine agents that work as they are. Add all of them with one click in the Agents
 space; an agent you already have by the same name is left alone.
 
 | Agent | Looks for |
 |---|---|
 | **Code reviewer** | Bugs, edge cases and callers the change breaks. Start with this one |
+| **Requirements reviewer** | Requirements of the ticket that are missing, and features that got lost |
+| **Standards reviewer** | Breaks with the project's own written rules and habits |
 | **Security reviewer** | Missing access checks, injection, leaked secrets and data |
 | **Architecture reviewer** | Wrong-way dependencies, broken contracts, duplication |
 | **Test reviewer** | Changed behaviour that no test would catch |
 | **Performance & reliability reviewer** | Work that grows with data, missing timeouts and limits, failure half way |
 | **Review fixer** | Works through the open comments: fixes, tests, resolves |
+| **Bug fixer** | The real cause of a bug, a test that shows it, then the smallest fix |
 
 To use them:
 
@@ -328,6 +349,132 @@ frontmatter) and each memory is `/agents/<id>/memory/<title>.md` linking back
 to it. They appear in the Knowledge Graph, validate like any other concept and
 travel with a bundle export — so a team can share agents along with what they
 know. Writing a memory with the same title updates it instead of duplicating.
+
+**Each memory can name its project**, and is then kept under
+`…/memory/<project>/`. An agent working there gets those first, then the ones
+that hold everywhere, then other projects'. Agents name the project by its
+folder; workflow steps do not have to. Memories without one, such as those from
+before this existed, hold everywhere.
+
+**Search** takes words in any order and puts the best match first. It reads the
+files each time, so there is no index, model or service behind it. It does not
+know synonyms. What looks like a credential is masked before a memory is saved.
+
+**From a terminal or script**, with or without Devtil open:
+
+```
+devtil memory search refund limit        # every agent's memories and the shared ones
+devtil memory list -agent code-reviewer  # one agent's
+devtil memory add "Dates" "Stored in UTC" -project shop   # shared with every agent
+```
+
+The project defaults to the repository you are in; `-global` saves for all of
+them, `-full` shows whole texts and `-json` is for scripts. A workflow step
+cannot be given this command.
+
+The desktop app does not put `devtil` on your PATH. The program is inside it, on
+macOS at `/Applications/Devtil.app/Contents/Resources/bin/devtil`; link to that.
+
+### Workflows: agents run by your coding CLIs
+
+**Agents → Workflows** lets Devtil do the starting. A workflow is a set of
+steps. Each step is an agent (or just a task) run by a coding CLI that is
+already installed and signed in on your computer: Claude Code, Codex, Gemini,
+GitHub Copilot, Cursor, Devin, OpenCode, or a command of your own. Steps run
+one after another or side by side, and each sees the results of the ones
+before it. Runs count against your own plan with that CLI.
+
+| Ready-made | Starts | What it does |
+|---|---|---|
+| Review new pull requests | when one is opened or gets commits | The end-to-end review below, posted on the pull request |
+| Full branch review | by hand | The same for your own branch, plus tests and performance |
+| Review, then fix | by hand | Review, your approval, fixes on a new branch, a second look |
+| Fix a bug | by hand | Finds the cause, waits for you, writes a test that has to fail, then a fix that has to pass it |
+| Plan, build, review | by hand | You say what you want and approve the plan before any code |
+| Morning health check | weekdays, 08:40 | What is most worth your time in the code |
+
+Picking one opens it in the editor and adds the agents it needs. The bug-fixing
+method, the plan format and the review after a build are adapted from
+[Superpowers](https://github.com/obra/superpowers) by Jesse Vincent (MIT licence).
+
+- **Starting.** By hand (on a branch or a pull request), at a time of day,
+  every so often, or on pull requests: on GitHub through `gh`
+  with your sign-in, on your company's Bitbucket through the connection below.
+  It leaves alone the ones that were open before you turned it on.
+  Schedules run **while Devtil is open**; a missed time is made up for once.
+  Each workflow has a limit per day, and *Pause schedules* stops them all.
+- **Changes** happen on a copy of the repository, never in your checkout, and
+  are committed to a new local branch `devtil/…`. Nothing is pushed.
+- **Checks.** Give an editing step the commands that prove a change works, such
+  as `go test ./...`. Devtil runs them itself, and hands what fails back to the
+  agent for a few more tries. *+ Add checks* makes a step of checks alone, for a
+  review: later steps get the result. *Suggest* reads them off the project. They
+  run in a copy of the repository, so list the install command first if there is
+  one, and changes you have not committed are not in it.
+- **A test that has to fail.** Tick *The last one has to fail* on a step that
+  writes a test for something not built or fixed yet. Devtil runs the checks
+  before the step, where all have to pass, and again after it, where the last one
+  has to fail. Tests that were red already, a missing program or a timeout do not
+  count. *Fix a bug* uses this; press *Suggest* there to fill in your test command.
+- **Findings** become comments under Code Graph → Branch review. A workflow
+  can also post them on the pull request, in your name. Only *Review new pull
+  requests* starts with that ticked; look at it before you create it.
+- **Retry failed steps** keeps the steps that worked and does the rest again, on
+  the same commit and on the branch with the changes so far, your own corrections
+  there included. Edit the workflow first if a step's task was the problem. If
+  there are new commits, it asks you to run the whole workflow instead.
+- **Review quality** on the Agents page shows, for each reviewer, how many of its
+  findings were accepted and how many you dismissed in the last 90 days, and which
+  ones those were. The percentage appears once five are decided.
+- **Notifications** from your computer tell you when a run finishes, fails or
+  waits for your approval; a click opens it. The desktop app shows them also with
+  its window closed on macOS. In a browser, allow them once under *CLIs &
+  connections*, where you can also limit them or switch them off.
+- **Spending limits** per run, day and month are under *CLIs & connections*.
+  Claude Code reports its costs and is stopped mid-step at the limit. Other CLIs
+  report none, so say what one call should count for; steps running side by side
+  can go slightly over.
+- **Activity** lists every tool an agent called through Devtil, from any coding
+  tool, on which system, and whether it was refused, plus what workflows ran.
+  Search it or export it. It is kept for 90 days in `<data dir>/activity`.
+- **Team memory** is what one agent learned and every agent should know. An
+  agent adds to it with `memory_write` and `shared: true`; you can add and
+  remove notes under *Team memory*. It is stored in `/agents/_team/memory/`.
+- **From a coding tool**, `flow_list`, `flow_run` and `flow_status` start a
+  workflow over MCP. The group is off until you turn it on in Settings.
+
+**The end-to-end review.** Five reviewers work side by side and a last step
+gives one verdict. Besides the changes, Devtil works out and tells them:
+
+| | From |
+|---|---|
+| What was asked for | The **Jira** ticket named in the branch, title, description or commits, with acceptance criteria and latest comments; the pull request, its commits and its checks |
+| Impact | The code graphs of the pull request's branch **and of the branch it goes into**, whichever that is: changed signatures and removals with their callers, callers the target gained meanwhile, files changed on both sides, new module dependencies, removed tests |
+| Standards | `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`, style guides and similar, as they were before the change |
+
+The requirements step checks each requirement, and that nothing which worked
+before is lost. On GitHub the result is one review: comments on the lines, and
+a summary. It never approves or blocks, and does not repeat what an earlier run
+said. In your own workflows, the *Tell it* boxes of a step give it the same.
+
+Two connections, under **CLIs & connections**. Devtil signs in; agents never
+see the tokens. **Save and check** tells you whether it works.
+
+| | Address | Sign-in |
+|---|---|---|
+| **Jira** | Cloud, or your company's own | Cloud: email and API token. Own: a personal access token with the name left empty, or user name and password |
+| **Bitbucket / Stash** | Your company's own (Data Center or Server). Not bitbucket.org | An HTTP access token with the name left empty, or user name and password |
+
+Both need `https`. If your company signs its own certificates, its root has to
+be installed in the system. git fetches with its own sign-in, as it does in your
+terminal. On Bitbucket, comments go on the lines the change added; those on
+other lines are listed in the summary. Without Jira, reviews go by the pull
+request and say so.
+
+Six steps means six CLI sessions for each push to a pull request; the limit per
+day and fewer steps keep that in check.
+
+[SECURITY.md](SECURITY.md#workflows) says what a step can and cannot do.
 
 ## Code graph
 
@@ -368,6 +515,7 @@ nothing goes over the network.
 | `code_references` | Definitions and uses of a symbol on that branch |
 | `code_impact` | What depends on the files you mean to change, and which tests reach them |
 | `code_review_guide` | A branch's changes in reading order, with what to look closer at |
+| `code_compare_branches` | What merging would do to the target branch, callers added there meanwhile included |
 | `code_comment_add` / `code_comments` / `code_comment_resolve` | Leave, read and resolve review comments on a branch |
 
 Each takes `workspace` (an agent can pass its working directory, and a worktree
@@ -502,9 +650,10 @@ confirmation) — deletion only ever happens from the tree.
   connections, console queries and results. Kill the app, reopen it later,
   and every workspace and tab is exactly as you left it. Nothing is dropped
   unless you delete it from the tab yourself. Note that connection
-  credentials are stored in the local state file — it lives in your user
-  config directory and the app only listens on localhost, but treat that
-  file as sensitive.
+  credentials are stored in the local state file, encrypted with a key that
+  your system's keychain holds where there is one (*Settings → Saved
+  passwords*, and [SECURITY.md](SECURITY.md) for what that covers). Without
+  one, treat that file as sensitive.
 - State lives in `<user config dir>/devtil/state.json` (e.g.
   `~/Library/Application Support/devtil` on macOS, `%AppData%\devtil` on
   Windows, `~/.config/devtil` on Linux), written atomically with a `.bak`

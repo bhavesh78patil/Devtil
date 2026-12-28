@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,7 +20,9 @@ import (
 	"github.com/gorilla/websocket"
 	"golang.org/x/crypto/ssh"
 
+	"github.com/bhavesh78patil/devtil/internal/activity"
 	"github.com/bhavesh78patil/devtil/internal/clients"
+	"github.com/bhavesh78patil/devtil/internal/flows"
 	"github.com/bhavesh78patil/devtil/internal/kube"
 	"github.com/bhavesh78patil/devtil/internal/logging"
 	"github.com/bhavesh78patil/devtil/internal/mcp"
@@ -31,8 +34,9 @@ import (
 const maxStateBytes = 50 << 20 // 50 MiB of workspace state is plenty
 
 type Server struct {
-	store *store.Store
-	web   fs.FS
+	store    *store.Store
+	activity *activity.Log
+	web      fs.FS
 	// okfDir is the Open Knowledge Format bundle the Knowledge Graph tool
 	// reads and writes — the same bundle `devtil mcp` gives agents.
 	okfDir string
@@ -44,12 +48,51 @@ type Server struct {
 	// dataDir and port back the server settings (the sticky port).
 	dataDir string
 	port    int
+	// flows runs workflows; nil if its files could not be read.
+	flows    *flows.Engine
+	flowsErr error
+	runEPs   runEndpoints
 }
 
 func New(st *store.Store, web fs.FS, okfDir string) *Server {
-	return &Server{
-		store: st, web: web, okfDir: okfDir,
-		mcp: mcp.NewHTTPServer(mcp.Options{Store: st, OKFDir: okfDir}),
+	s := &Server{store: st, web: web, okfDir: okfDir}
+	s.flows, s.flowsErr = flows.New(filepath.Join(filepath.Dir(st.Path()), "flows"), s.code(), s.bundle, s.openRunEndpoint)
+	opt := mcp.Options{Store: st, OKFDir: okfDir, Secrets: s.secrets, Ports: s.ports}
+	if s.flowsErr != nil {
+		logging.Logf("flows: %v", s.flowsErr)
+	} else {
+		opt.Flows = flowRunner{s.flows}
+	}
+	s.activity = activity.Open(filepath.Join(filepath.Dir(st.Path()), "activity"))
+	opt.Activity = s.activity
+	s.mcp = mcp.NewHTTPServer(opt)
+	if s.flows != nil {
+		s.flows.Mask, s.flows.Activity = s.mcp.Mask, s.activity
+	}
+	return s
+}
+
+// secrets are the credentials kept outside the state file.
+func (s *Server) secrets() []string {
+	if s.flows == nil {
+		return nil
+	}
+	return s.flows.Secrets()
+}
+
+func (s *Server) ports() []int { return []int{s.port, LoadConfig(filepath.Dir(s.store.Path())).Port} }
+
+// Schedule starts the workflow triggers.
+func (s *Server) Schedule() {
+	if s.flows != nil {
+		s.flows.Schedule()
+	}
+}
+
+// Close stops running workflows and the programs they started.
+func (s *Server) Close() {
+	if s.flows != nil {
+		s.flows.Stop()
 	}
 }
 
@@ -60,6 +103,10 @@ func (s *Server) Handler() http.Handler {
 		writeJSON(w, map[string]any{"ok": true, "kubectl": kube.Available(), "ssh": kube.SSHAvailable()})
 	})
 
+	mux.HandleFunc("GET /api/activity", s.listActivity)
+	mux.HandleFunc("GET /api/activity/export", s.exportActivity)
+	mux.HandleFunc("GET /api/vault", s.getVault)
+	mux.HandleFunc("PUT /api/vault", s.putVault)
 	mux.HandleFunc("GET /api/state", s.getState)
 	mux.HandleFunc("PUT /api/state", s.putState)
 	mux.HandleFunc("POST /api/proxy", s.doProxy)
@@ -89,6 +136,7 @@ func (s *Server) Handler() http.Handler {
 		mux.Handle("/mcp", s.mcp.Handler())
 		mux.Handle("/mcp/", s.mcp.Handler())
 		mux.HandleFunc("/mcp/agents/", s.agentMCP)
+		mux.HandleFunc("/mcp/runs/", s.runMCP)
 		mux.HandleFunc("GET /api/mcp/info", s.mcpInfo)
 	}
 
@@ -110,6 +158,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/agents/{slug}/memory", s.agentMemoryDelete)
 
 	s.codeRoutes(mux)
+	s.flowRoutes(mux)
 
 	mux.HandleFunc("GET /api/server/settings", s.getServerSettings)
 	mux.HandleFunc("PUT /api/server/settings", s.putServerSettings)
@@ -118,7 +167,27 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/logs/client", s.clientLog)
 
 	mux.Handle("/", http.FileServer(http.FS(s.web)))
-	return logRequests(mux)
+	return logRequests(localOnly(noSealed(mux)))
+}
+
+// localOnly refuses requests that a web page made: one from another site, or
+// one from a site whose name was pointed at this machine. The API can run
+// commands, and a browser would otherwise deliver such a request for any page
+// the developer happens to have open.
+func localOnly(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host := r.Host
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			host = h
+		}
+		host = strings.Trim(host, "[]")
+		ip := net.ParseIP(host)
+		if (host != "localhost" && (ip == nil || !ip.IsLoopback())) || !mcp.OriginAllowed(r.Header.Get("Origin")) {
+			writeError(w, http.StatusForbidden, errString("Devtil only answers to this computer"))
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // statusRecorder captures the response code for the request log.

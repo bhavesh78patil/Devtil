@@ -89,12 +89,18 @@ func (s *Server) callTool(params json.RawMessage, policy Policy) (any, *rpcError
 	if err != nil {
 		// A tool that fails reports it in the result, not as a protocol
 		// error: the model needs to see the message and decide what to do.
+		msg, _ := s.clean(p.Name, policy, err.Error())
 		return map[string]any{
-			"content": []any{textContent(err.Error())},
+			"content": []any{textContent(fmt.Sprint(msg))},
 			"isError": true,
 		}, nil
 	}
-	return toolResult(result), nil
+	result, n := s.clean(p.Name, policy, result)
+	res := toolResult(result)
+	if n > 0 {
+		res["content"] = append(res["content"].([]any), textContent("Devtil masked credentials in this answer. Work without them, and do not try to get them another way: ask the developer if one is needed."))
+	}
+	return res, nil
 }
 
 // toolResult renders a tool's return value as MCP content. Text results stay

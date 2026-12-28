@@ -34,6 +34,7 @@ const (
 
 type session struct {
 	id       string
+	client   string
 	created  time.Time
 	lastSeen time.Time
 }
@@ -45,7 +46,7 @@ type sessions struct {
 
 func newSessions() *sessions { return &sessions{m: map[string]*session{}} }
 
-func (s *sessions) create() *session {
+func (s *sessions) create(client string) *session {
 	var b [16]byte
 	if _, err := rand.Read(b[:]); err != nil {
 		// A predictable session ID is not a security boundary here (the
@@ -53,12 +54,21 @@ func (s *sessions) create() *session {
 		// falling back to a timestamp keeps the server working.
 		return &session{id: fmt.Sprintf("devtil-%d", time.Now().UnixNano()), created: time.Now(), lastSeen: time.Now()}
 	}
-	sess := &session{id: hex.EncodeToString(b[:]), created: time.Now(), lastSeen: time.Now()}
+	sess := &session{id: hex.EncodeToString(b[:]), client: client, created: time.Now(), lastSeen: time.Now()}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.sweepLocked()
 	s.m[sess.id] = sess
 	return sess
+}
+
+func (s *sessions) client(id string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if sess := s.m[id]; sess != nil {
+		return sess.client
+	}
+	return ""
 }
 
 func (s *sessions) touch(id string) bool {
@@ -97,7 +107,7 @@ func (s *Server) Handler() http.Handler {
 		// DNS-rebinding protection, which the spec requires for a local
 		// server: a page on the internet must not be able to drive the
 		// developer's tools just because their browser can reach localhost.
-		if !originAllowed(r.Header.Get("Origin")) {
+		if !OriginAllowed(r.Header.Get("Origin")) {
 			http.Error(w, "forbidden origin", http.StatusForbidden)
 			logging.Logf("mcp/http: rejected request from origin %q", r.Header.Get("Origin"))
 			return
@@ -124,6 +134,16 @@ func (s *Server) Handler() http.Handler {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		}
 	})
+}
+
+// agentName is the first word of a User-Agent, for clients that keep no session.
+func agentName(ua string) string {
+	name, _, _ := strings.Cut(strings.TrimSpace(ua), " ")
+	name, _, _ = strings.Cut(name, "/")
+	if len(name) > 60 {
+		name = name[:60]
+	}
+	return strings.ToValidUTF8(name, "")
 }
 
 func (s *Server) servePost(w http.ResponseWriter, r *http.Request, policy Policy) {
@@ -172,7 +192,10 @@ func (s *Server) servePost(w http.ResponseWriter, r *http.Request, policy Policy
 			continue
 		}
 		if req.Method == "initialize" {
-			newSessionID = s.sessions.create().id
+			newSessionID = s.sessions.create(clientName(req.Params)).id
+		}
+		if req.client = s.sessions.client(r.Header.Get(sessionHeader)); req.client == "" {
+			req.client = agentName(r.UserAgent())
 		}
 		result, rpcErr := s.dispatch(req, policy)
 		// No id means a notification: act on it, answer nothing.
@@ -284,10 +307,10 @@ func writeRPCError(w http.ResponseWriter, status int, id json.RawMessage, code i
 	_ = json.NewEncoder(w).Encode(errorResponse(id, code, msg))
 }
 
-// originAllowed accepts requests with no Origin (ordinary MCP clients and
+// OriginAllowed accepts requests with no Origin (ordinary MCP clients and
 // curl send none) and browser requests that came from this machine. Anything
 // else is a cross-site attempt at the developer's tools.
-func originAllowed(origin string) bool {
+func OriginAllowed(origin string) bool {
 	if strings.TrimSpace(origin) == "" {
 		return true
 	}

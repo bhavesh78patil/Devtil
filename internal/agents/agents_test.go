@@ -1,6 +1,8 @@
 package agents
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -80,11 +82,11 @@ func TestMemoryIsScopedLinkedAndRecalled(t *testing.T) {
 	if _, err := Remember(b, other, RememberOptions{Title: "Something else", Body: "not mine"}, "x"); err != nil {
 		t.Fatal(err)
 	}
-	mine, _ := Recall(b, "reviewer", "", 0, true)
+	mine, _ := Recall(b, "reviewer", Query{Body: true})
 	if len(mine) != 1 || !strings.Contains(mine[0].Body, "always") {
 		t.Fatalf("recall = %+v", mine)
 	}
-	if found, _ := Recall(b, "reviewer", "not mine", 0, false); len(found) != 0 {
+	if found, _ := Recall(b, "reviewer", Query{Text: "not mine"}); len(found) != 0 {
 		t.Fatal("recall leaked another agent's memory")
 	}
 	// escaping the memory folder is refused
@@ -97,7 +99,7 @@ func TestMemoryIsScopedLinkedAndRecalled(t *testing.T) {
 	if err := Forget(b, "reviewer", "prefers-table-driven-tests"); err != nil {
 		t.Fatal(err)
 	}
-	if left, _ := Recall(b, "reviewer", "", 0, false); len(left) != 0 {
+	if left, _ := Recall(b, "reviewer", Query{}); len(left) != 0 {
 		t.Fatalf("forget left %d", len(left))
 	}
 	// the graph has no broken links from memories
@@ -113,14 +115,14 @@ func TestDeleteKeepsOrDropsMemory(t *testing.T) {
 	if err := Delete(b, "temp", true); err != nil {
 		t.Fatal(err)
 	}
-	if mems, _ := Recall(b, "temp", "", 0, false); len(mems) != 1 {
+	if mems, _ := Recall(b, "temp", Query{}); len(mems) != 1 {
 		t.Fatal("keepMemory dropped the memory")
 	}
 	// the definition is already gone; removing the folder still succeeds
 	if err := Delete(b, "temp", false); err != nil {
 		t.Fatal(err)
 	}
-	if mems, _ := Recall(b, "temp", "", 0, false); len(mems) != 0 {
+	if mems, _ := Recall(b, "temp", Query{}); len(mems) != 0 {
 		t.Fatal("delete without keepMemory left memory behind")
 	}
 	if err := Delete(b, "../x", false); err == nil {
@@ -132,10 +134,62 @@ func TestBriefCarriesInstructionsAndRecentMemory(t *testing.T) {
 	b := bundle(t)
 	a, _ := Save(b, Agent{Name: "Reviewer", Instructions: "Be terse.", Memory: true, Knowledge: KnowledgeRead}, "t")
 	Remember(b, a, RememberOptions{Title: "Uses Go 1.25", Body: "toolchain"}, "t")
-	brief := Brief(b, a, 5)
+	brief := Brief(b, a, 5, "")
 	for _, want := range []string{"Reviewer", "Be terse.", "memory_search", "Uses Go 1.25", "okf_search"} {
 		if !strings.Contains(brief, want) {
 			t.Errorf("brief is missing %q:\n%s", want, brief)
+		}
+	}
+}
+
+func TestMemoryPerProject(t *testing.T) {
+	b := bundle(t)
+	a, _ := Save(b, Agent{Name: "R", Memory: true}, "t")
+	put := func(title, body, project string) string {
+		d, err := Remember(b, a, RememberOptions{Title: title, Body: body, Project: project}, "t")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d.Path
+	}
+	shop, bank := put("Run the tests", "make test", "Shop"), put("Run the tests", "gradle test", "Bank")
+	put("Style", "The developer likes short tests", "")
+	if shop == bank || shop != "/agents/r/memory/shop/run-the-tests.md" {
+		t.Fatal(shop, bank)
+	}
+	if put("Run the tests", "make check", "shop") != shop {
+		t.Error("the same title in the same project is the same memory")
+	}
+	if x, y := put("x", "y", "支付"), put("x", "y", "商店"); x == y {
+		t.Error("two projects share a folder", x)
+	}
+	got, _ := Recall(b, "r", Query{Text: "tests", Project: "Shop", Body: true})
+	if len(got) != 3 || !strings.Contains(got[0].Body, "make check") || got[1].Title != "Style" || got[2].Project != "Bank" {
+		t.Errorf("%+v", got)
+	}
+	if brief := Brief(b, a, 15, "shop"); strings.Contains(brief, bank) || !strings.Contains(brief, shop) || !strings.Contains(brief, "Style") {
+		t.Error(brief)
+	}
+	// an edit can move it to every project, in place
+	d, err := Remember(b, a, RememberOptions{Title: "Run the tests", Body: "make", Path: shop}, "t")
+	if err != nil || d.Path != shop || d.Frontmatter["project"] != nil {
+		t.Error(d, err)
+	}
+	if all, _ := RecallAll(b, Query{Limit: 2}); len(all) != 2 {
+		t.Error(all)
+	}
+}
+
+func TestSecretsAreMaskedBeforeSaving(t *testing.T) {
+	b := bundle(t)
+	a, _ := Save(b, Agent{Name: "R", Memory: true}, "t")
+	key := "ghp_" + strings.Repeat("a1B2", 9)
+	d1, _ := Remember(b, a, RememberOptions{Title: "Key", Body: "Use " + key, Description: key}, "t")
+	d2, _ := ShareNote(b, "Key", "Use "+key, "", "t")
+	for _, d := range []*okf.Doc{d1, d2} {
+		raw, err := os.ReadFile(filepath.Join(b.Root(), filepath.FromSlash(d.Path)))
+		if err != nil || strings.Contains(string(raw), key) {
+			t.Errorf("%s %v", raw, err)
 		}
 	}
 }

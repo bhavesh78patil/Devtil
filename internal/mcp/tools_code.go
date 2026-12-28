@@ -29,6 +29,14 @@ func (s *Server) codeWorkspace(a Args) (*codegraph.Store, codegraph.Workspace, s
 	if err != nil {
 		return nil, codegraph.Workspace{}, "", err
 	}
+	if s.run != nil { // whatever it asks for, a step works on its own branch
+		w, _, err := cs.Find(s.run.Workspace)
+		branch := s.run.Branch
+		if branch == "HEAD" {
+			branch = ""
+		}
+		return cs, w, branch, err
+	}
 	w, branch, err := cs.Find(a.Str("workspace"))
 	if errors.Is(err, codegraph.ErrNoWorkspace) && a.policy.AllowsTool("code_workspace_add") {
 		err = errors.New("no code workspace has been added yet — add this project with code_workspace_add")
@@ -44,7 +52,20 @@ func (s *Server) codeGraph(a Args, force bool) (*codegraph.Graph, error) {
 	if err != nil {
 		return nil, err
 	}
+	if s.run != nil && s.run.Base != "" && strings.TrimSpace(a.Str("branch")) == s.run.Base {
+		branch = s.run.Base
+	}
 	return cs.Graph(w, branch, force)
+}
+
+// commentGraph is the graph comments belong to: for a workflow step always its
+// own branch, never the one it merges into.
+func (s *Server) commentGraph(a Args) (*codegraph.Graph, error) {
+	cs, w, branch, err := s.codeWorkspace(a)
+	if err != nil {
+		return nil, err
+	}
+	return cs.Graph(w, branch, false)
 }
 
 var codeTarget = map[string]any{
@@ -66,6 +87,13 @@ func (s *Server) registerCode() {
 			list, err := cs.Workspaces()
 			if err != nil {
 				return nil, err
+			}
+			if s.run != nil {
+				w, _, err := cs.Find(s.run.Workspace)
+				if err != nil {
+					return nil, err
+				}
+				list = []codegraph.Workspace{w}
 			}
 			if len(list) == 0 {
 				return nil, codegraph.ErrNoWorkspace
@@ -233,7 +261,33 @@ func (s *Server) registerCode() {
 			if err != nil {
 				return nil, err
 			}
-			return g.Review(strings.TrimSpace(a.Str("base")))
+			base := strings.TrimSpace(a.Str("base"))
+			if s.run != nil && s.run.Base != "" {
+				base = s.run.Base
+			}
+			return g.Review(base)
+		},
+	})
+
+	s.register(&Tool{
+		Name: "code_compare_branches", Title: "Compare a branch with its target", ReadOnly: true,
+		Description: "What merging a branch would do to the branch it goes into, from the code graphs of both: signatures changed and things removed with who uses them on the target, including callers added there after the branch started, which merge cleanly and then break; " +
+			"files changed on both sides; new dependencies between modules, cycles included; and tests that were removed.",
+		Schema: obj(merge(codeTarget, map[string]any{"target": str("Branch it will be merged into, e.g. origin/develop (default: the repository's main branch).")})),
+		Run: func(a Args) (any, error) {
+			cs, w, branch, err := s.codeWorkspace(a)
+			if err != nil {
+				return nil, err
+			}
+			target := strings.TrimSpace(a.Str("target"))
+			if s.run != nil {
+				target = s.run.Base
+			}
+			c, err := cs.Compare(w, branch, target)
+			if err != nil {
+				return nil, err
+			}
+			return c, nil
 		},
 	})
 

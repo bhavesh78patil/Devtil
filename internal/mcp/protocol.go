@@ -18,7 +18,9 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"time"
 
+	"github.com/bhavesh78patil/devtil/internal/activity"
 	"github.com/bhavesh78patil/devtil/internal/store"
 )
 
@@ -44,6 +46,8 @@ type request struct {
 	ID      json.RawMessage `json:"id,omitempty"`
 	Method  string          `json:"method"`
 	Params  json.RawMessage `json:"params,omitempty"`
+
+	client string // the coding tool that sent it, as it calls itself
 }
 
 type response struct {
@@ -82,6 +86,19 @@ type Options struct {
 	// instructions become the server's instructions, and its tools are the
 	// agent's share of the toolbox. Empty serves the whole toolbox.
 	Agent string
+	// Run narrows the server further, to one step of a workflow.
+	Run *RunScope
+	// Flows lets the main endpoint list and start workflows. Nil where there
+	// is no engine to run them, such as on stdio.
+	Flows FlowRunner
+	// Secrets are credentials Devtil keeps outside the state file. They never
+	// leave in an answer.
+	Secrets func() []string
+	// Ports are the ones Devtil's own API may be on. Agents cannot call it:
+	// it is how the UI reads every saved credential and sets their limits.
+	Ports func() []int
+	// Activity records every tool call. Nil records none.
+	Activity *activity.Log
 }
 
 // Server speaks MCP over a reader/writer pair.
@@ -92,7 +109,13 @@ type Server struct {
 	store    *store.Store
 	okfDir   string
 	agent    string
+	run      *RunScope
+	flows    FlowRunner
+	secrets  func() []string
+	ports    func() []int
 	sessions *sessions // Streamable HTTP transport only
+	activity *activity.Log
+	client   string // stdio transport only, which has a single client
 
 	mu    sync.Mutex // serialises writes; one JSON message per line
 	tools map[string]*Tool
@@ -102,7 +125,7 @@ type Server struct {
 // NewServer builds a server with the full Devtil tool set registered, reading
 // and writing MCP over the given stream pair (the stdio transport).
 func NewServer(in io.Reader, out io.Writer, opt Options) *Server {
-	s := &Server{in: in, out: out, store: opt.Store, okfDir: opt.OKFDir, agent: opt.Agent,
+	s := &Server{in: in, out: out, store: opt.Store, okfDir: opt.OKFDir, agent: opt.Agent, run: opt.Run, flows: opt.Flows, secrets: opt.Secrets, ports: opt.Ports, activity: opt.Activity,
 		tools: map[string]*Tool{}, sessions: newSessions()}
 	s.registerAll()
 	return s
@@ -147,6 +170,10 @@ func (s *Server) handleLine(line []byte) {
 	// A request without an id is a notification: act on it, answer nothing.
 	isNotification := len(req.ID) == 0 || string(req.ID) == "null"
 
+	if req.Method == "initialize" {
+		s.client = clientName(req.Params)
+	}
+	req.client = s.client
 	result, rpcErr := s.dispatch(req, s.loadPolicy())
 	if isNotification {
 		return
@@ -159,6 +186,21 @@ func (s *Server) handleLine(line []byte) {
 }
 
 func (s *Server) dispatch(req request, policy Policy) (any, *rpcError) {
+	out, rpcErr := s.route(req, policy)
+	switch req.Method {
+	case "initialize", "prompts/get", "prompts/list": // agents' instructions and memories
+		m := s.masker()
+		out = m.value(out, func(v any) any {
+			if !policy.redactSecrets() {
+				return m.onlySaved(v)
+			}
+			return m.walk(v, false, 0)
+		})
+	}
+	return out, rpcErr
+}
+
+func (s *Server) route(req request, policy Policy) (any, *rpcError) {
 	switch req.Method {
 	case "initialize":
 		return s.initialize(req.Params), nil
@@ -173,7 +215,10 @@ func (s *Server) dispatch(req request, policy Policy) (any, *rpcError) {
 		return map[string]any{"tools": s.toolDescriptors(policy)}, nil
 
 	case "tools/call":
-		return s.callTool(req.Params, policy)
+		start := time.Now()
+		out, rerr := s.callTool(req.Params, policy)
+		s.record(req.client, req.Params, out, rerr, time.Since(start))
+		return out, rerr
 
 	case "resources/list":
 		return map[string]any{"resources": []any{}}, nil
@@ -210,6 +255,21 @@ func (s *Server) dispatch(req request, policy Policy) (any, *rpcError) {
 	default:
 		return nil, &rpcError{Code: codeMethodNotFound, Message: "unknown method " + req.Method}
 	}
+}
+
+// clientName is what a coding tool calls itself when it connects.
+func clientName(params json.RawMessage) string {
+	var p struct {
+		ClientInfo struct {
+			Name string `json:"name"`
+		} `json:"clientInfo"`
+	}
+	json.Unmarshal(params, &p)
+	n := strings.Join(strings.Fields(p.ClientInfo.Name), " ")
+	if len(n) > 60 {
+		n = strings.ToValidUTF8(n[:60], "")
+	}
+	return n
 }
 
 func (s *Server) initialize(params json.RawMessage) any {
@@ -258,7 +318,7 @@ func (s *Server) instructionsText() string {
 	if err != nil {
 		return "This Devtil agent no longer exists. Tell the developer."
 	}
-	return agentsBrief(b, a) + "\n\n---\n\n" + instructions
+	return s.agentsBrief(b, a) + "\n\n---\n\n" + instructions
 }
 
 const agentsInstructions = `

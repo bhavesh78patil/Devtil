@@ -79,7 +79,7 @@ var Groups = []Group{
 	{
 		ID: "code", Label: "Code graph",
 		Desc:  "Modules, symbols and dependencies of the projects added in the Code Graph tool, per git branch. Read-only: names, positions and git diffs' outline, never file contents.",
-		Tools: []string{"code_workspaces", "code_graph_generate", "code_overview", "code_search", "code_file", "code_references", "code_impact", "code_review_guide"},
+		Tools: []string{"code_workspaces", "code_graph_generate", "code_overview", "code_search", "code_file", "code_references", "code_impact", "code_review_guide", "code_compare_branches"},
 	},
 	{
 		ID: "code_review", Label: "Review comments",
@@ -103,6 +103,13 @@ var Groups = []Group{
 		Desc: "Create, change and delete the agents themselves — their instructions, tools and connections. Off unless you turn it on, " +
 			"and never available on an agent's own endpoint, so an agent cannot rewrite itself or spawn others.",
 		Tools:      []string{"agent_save", "agent_delete"},
+		DefaultOff: true,
+	},
+	{
+		ID: "flows", Label: "Workflows",
+		Desc: "List the workflows you made in the Agents space, start one and read its result. Starting one runs coding CLIs on your machine and uses your plan or credits, so it is off unless you turn it on. " +
+			"Workflows cannot be created or changed over MCP, and an agent inside a workflow cannot start another.",
+		Tools:      []string{"flow_list", "flow_run", "flow_status"},
 		DefaultOff: true,
 	},
 	{
@@ -155,8 +162,11 @@ type Policy struct {
 	// refuses paths that hold secrets; "unrestricted" passes the command
 	// through. A connection labelled production is always read-only.
 	KubeExec string `json:"kubeExec"`
-	// RedactSecrets masks credentials in kube log and exec output before
-	// the model sees them. Nil means on.
+	// SSHExec is the same choice for ssh_exec and sftp_read.
+	SSHExec string `json:"sshExec"`
+	// RedactSecrets masks what looks like a credential in every answer
+	// before the model sees it. Nil means on. Credentials saved in Devtil
+	// are masked either way.
 	RedactSecrets *bool `json:"redactSecrets"`
 
 	// scope narrows everything above to one agent's share of it, on that
@@ -223,6 +233,10 @@ func (p Policy) kubeExecGuarded(env string) bool {
 	return p.KubeExec != KubeExecUnrestricted || strings.EqualFold(env, EnvProduction)
 }
 
+func (p Policy) sshGuarded(env string) bool {
+	return p.SSHExec != KubeExecUnrestricted || strings.EqualFold(env, EnvProduction)
+}
+
 func (p Policy) redactSecrets() bool { return p.RedactSecrets == nil || *p.RedactSecrets }
 
 func (p Policy) IsEnabled() bool { return p.Enabled == nil || *p.Enabled }
@@ -253,7 +267,7 @@ func (p Policy) allowsToolGlobally(name string) bool {
 
 // adminGroup reports whether a group is reserved for the main endpoint: its
 // tools widen what agents can reach, so no agent may be given them.
-func adminGroup(id string) bool { return id == "agent_admin" || id == "code_admin" }
+func adminGroup(id string) bool { return id == "agent_admin" || id == "code_admin" || id == "flows" }
 
 // groupDefaultOff lists the groups that need an explicit opt-in.
 var groupDefaultOff = func() map[string]bool {
@@ -348,6 +362,10 @@ func scopeFor(a *agents.Agent) *agentScope {
 // to that agent. An agent that has been deleted gets nothing at all.
 func (s *Server) loadPolicy() Policy {
 	p := s.loadGlobalPolicy()
+	if s.run != nil {
+		p.scope = s.runScope()
+		return p
+	}
 	if s.agent == "" {
 		return p
 	}
@@ -433,3 +451,6 @@ func (s *Server) ConnectionsForUI() []map[string]any {
 	})
 	return out
 }
+
+// Enabled reports whether the developer has the MCP server switched on.
+func (s *Server) Enabled() bool { return s.loadGlobalPolicy().IsEnabled() }
